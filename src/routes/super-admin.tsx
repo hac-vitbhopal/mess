@@ -1339,15 +1339,14 @@ function MultiMessMenuEditor({ allMesses }: { allMesses: any[] }) {
   );
 }
 
-/* ---------------- 🌟 SPECIAL MENU UPGRADE HUB (Updated with Single/All Mess Option & Reduced Reads) ---------------- */
-/* ---------------- 🌟 SPECIAL MENU UPGRADE HUB ---------------- */
 function SpecialMenuUpgradeHub({ allMesses }: { allMesses: any[] }) {
   const [targetMessId, setTargetMessId] = useState<string>("all");
   const [eventLabel, setEventLabel] = useState("Special Feast Upgrade");
   const [startDate, setStartDate] = useState("");
   const [endDate, setEndDate] = useState("");
   const [mealKey, setMealKey] = useState<MealKey>("dinner");
-  const [menuItemsText, setMenuItemsText] = useState("");
+  const [vegItemsText, setVegItemsText] = useState("");
+  const [nonVegItemsText, setNonVegItemsText] = useState("");
   const [isPublishing, setIsPublishing] = useState(false);
 
   async function handlePublishSpecialUpgrade(e: React.FormEvent) {
@@ -1358,20 +1357,37 @@ function SpecialMenuUpgradeHub({ allMesses }: { allMesses: any[] }) {
       return;
     }
 
-    const items = menuItemsText.split("\n").map(s => s.trim()).filter(Boolean);
-    if (items.length === 0) {
-      alert("⚠️ Please enter at least one menu item.");
+    const vegItems = vegItemsText
+      .split("\n")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const nonVegItems = nonVegItemsText
+      .split("\n")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const combinedItems = [...vegItems, ...nonVegItems];
+
+    if (combinedItems.length === 0) {
+      alert("⚠️ Please enter at least one Veg or Non-Veg menu item.");
       return;
     }
 
-    const targetMessList = targetMessId === "all" ? allMesses.map(m => m.id) : [targetMessId];
+    const targetMessList = targetMessId === "all" ? allMesses.map((m) => m.id) : [targetMessId];
 
-    if (!window.confirm(`Deploy special menu upgrade "${eventLabel}" for ${targetMessId === "all" ? "ALL messes" : `[${targetMessId.toUpperCase()}]`} from ${startDate} to ${endDate}?`)) return;
+    if (
+      !window.confirm(
+        `Deploy special menu upgrade "${eventLabel}" (${vegItems.length} Veg, ${nonVegItems.length} Non-Veg) for ${
+          targetMessId === "all" ? "ALL messes" : `[${targetMessId.toUpperCase()}]`
+        } from ${startDate} to ${endDate}?`
+      )
+    ) {
+      return;
+    }
 
     setIsPublishing(true);
     try {
       const batch = writeBatch(firestoreDb);
-      
+
       const start = new Date(startDate);
       const end = new Date(endDate);
       let count = 0;
@@ -1379,37 +1395,57 @@ function SpecialMenuUpgradeHub({ allMesses }: { allMesses: any[] }) {
       targetMessList.forEach((messId) => {
         const currentDate = new Date(start);
         while (currentDate <= end) {
-          const dateStr = `${currentDate.getFullYear()}-${String(currentDate.getMonth() + 1).padStart(2, "0")}-${String(currentDate.getDate()).padStart(2, "0")}`;
-          
+          const dateStr = `${currentDate.getFullYear()}-${String(currentDate.getMonth() + 1).padStart(2, "0")}-${String(
+            currentDate.getDate()
+          ).padStart(2, "0")}`;
+
           const dailyRef = doc(firestoreDb, "daily_menus", `${messId}_${dateStr}`);
-          batch.set(dailyRef, {
-            messId,
-            date: dateStr,
-            [mealKey]: items,
-            updatedAt: serverTimestamp(),
-            updatedByRole: "super-admin"
-          }, { merge: true });
+          batch.set(
+            dailyRef,
+            {
+              messId,
+              date: dateStr,
+              [mealKey]: combinedItems,
+              updatedAt: serverTimestamp(),
+              updatedByRole: "super-admin",
+            },
+            { merge: true }
+          );
 
           const overrideRef = doc(collection(firestoreDb, "mess_overrides"), `${messId}_${dateStr}`);
-          batch.set(overrideRef, {
-            messId,
-            date: dateStr,
-            label: eventLabel,
-            menu: { 
-              breakfast: mealKey === "breakfast" ? items : [], 
-              lunch: mealKey === "lunch" ? items : [], 
-              snacks: mealKey === "snacks" ? items : [], 
-              dinner: mealKey === "dinner" ? items : [] 
+          batch.set(
+            overrideRef,
+            {
+              messId,
+              date: dateStr,
+              label: eventLabel,
+              menu: {
+                breakfast: mealKey === "breakfast" ? combinedItems : [],
+                lunch: mealKey === "lunch" ? combinedItems : [],
+                snacks: mealKey === "snacks" ? combinedItems : [],
+                dinner: mealKey === "dinner" ? combinedItems : [],
+              },
+              specialSections: {
+                [mealKey]: {
+                  veg: vegItems,
+                  nonVeg: nonVegItems,
+                },
+              },
+              startTime: "07:30",
+              endTime: "23:59",
+              expiresAt: new Date(`${dateStr}T23:59:00`).toISOString(),
             },
-            startTime: "07:30",
-            endTime: "23:59",
-            expiresAt: new Date(`${dateStr}T23:59:00`).toISOString(),
-          }, { merge: true });
+            { merge: true }
+          );
 
-          batch.set(doc(firestoreDb, "mess_meta", messId), {
-            version: Date.now(),
-            lastPublishedAt: serverTimestamp()
-          }, { merge: true });
+          batch.set(
+            doc(firestoreDb, "mess_meta", messId),
+            {
+              version: Date.now(),
+              lastPublishedAt: serverTimestamp(),
+            },
+            { merge: true }
+          );
 
           currentDate.setDate(currentDate.getDate() + 1);
           count++;
@@ -1417,8 +1453,14 @@ function SpecialMenuUpgradeHub({ allMesses }: { allMesses: any[] }) {
       });
 
       await batch.commit();
+      await logSuperAdminActivity(
+        targetMessId,
+        "Special Upgrade Published",
+        `Deployed "${eventLabel}" (${vegItems.length} Veg, ${nonVegItems.length} Non-Veg) for ${mealKey} from ${startDate} to ${endDate}`
+      );
       alert(`✅ Successfully deployed special upgrade across ${count} operations (${targetMessList.length} mess(es))!`);
-      setMenuItemsText("");
+      setVegItemsText("");
+      setNonVegItemsText("");
     } catch (err) {
       console.error("Special menu upgrade error:", err);
       alert("❌ Failed to deploy special upgrade. Check console for permission details.");
@@ -1428,10 +1470,12 @@ function SpecialMenuUpgradeHub({ allMesses }: { allMesses: any[] }) {
   }
 
   return (
-    <div className="space-y-6 animate-fade-in pb-12 max-w-3xl text-[#193A40]">
+    <div className="space-y-6 animate-fade-in pb-12 max-w-4xl text-[#193A40]">
       <div>
         <h1 className="text-2xl sm:text-3xl font-black text-[#193A40]">Special Menu Upgrades</h1>
-        <p className="text-xs sm:text-sm text-[#193A40]/70 mt-0.5">Deploy upgraded festival or special meal spreads for specific mess facilities or all messes across custom date ranges.</p>
+        <p className="text-xs sm:text-sm text-[#193A40]/70 mt-0.5">
+          Deploy upgraded festival or special meal spreads with separate Veg and Non-Veg sections across custom date ranges.
+        </p>
       </div>
 
       <form onSubmit={handlePublishSpecialUpgrade} className="bg-white rounded-3xl border-2 border-[#B5DED4] p-6 shadow-sm space-y-5">
@@ -1444,7 +1488,9 @@ function SpecialMenuUpgradeHub({ allMesses }: { allMesses: any[] }) {
           >
             <option value="all">🌍 All Messes (Global Special Upgrade)</option>
             {allMesses.map((m) => (
-              <option key={m.id} value={m.id}>{m.name} {m.subtitle ? `(${m.subtitle})` : ""}</option>
+              <option key={m.id} value={m.id}>
+                {m.name} {m.subtitle ? `(${m.subtitle})` : ""}
+              </option>
             ))}
           </select>
         </div>
@@ -1492,7 +1538,9 @@ function SpecialMenuUpgradeHub({ allMesses }: { allMesses: any[] }) {
                 key={m.key}
                 type="button"
                 onClick={() => setMealKey(m.key)}
-                className={`py-2 text-[10px] font-bold rounded-lg capitalize cursor-pointer ${mealKey === m.key ? "bg-[#007F86] text-white" : "text-[#193A40]/70"}`}
+                className={`py-2 text-[10px] font-bold rounded-lg capitalize cursor-pointer ${
+                  mealKey === m.key ? "bg-[#007F86] text-white" : "text-[#193A40]/70"
+                }`}
               >
                 {m.name}
               </button>
@@ -1500,16 +1548,41 @@ function SpecialMenuUpgradeHub({ allMesses }: { allMesses: any[] }) {
           </div>
         </div>
 
-        <div>
-          <label className="block text-xs font-bold text-[#193A40] mb-1">Upgraded Menu Items (One item per line):</label>
-          <textarea
-            rows={5}
-            required
-            value={menuItemsText}
-            onChange={(e) => setMenuItemsText(e.target.value)}
-            placeholder="Paneer Tikka&#10;Kaju Masala&#10;Butter Naan&#10;Gulab Jamun"
-            className="w-full rounded-xl border-2 border-[#B5DED4] bg-[#E9F7F4]/40 p-3 text-xs font-medium outline-none focus:border-[#007F86] text-[#193A40]"
-          />
+        {/* Two Side-by-Side Boxes: Veg & Non-Veg */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className="rounded-2xl border-2 border-emerald-300 bg-emerald-50/40 p-4 space-y-2">
+            <div className="flex items-center justify-between">
+              <label className="text-xs font-black text-emerald-900 flex items-center gap-1.5">
+                <span className="h-2.5 w-2.5 rounded-full bg-emerald-600 inline-block" />
+                Veg Special Items
+              </label>
+              <span className="text-[10px] font-bold text-emerald-700">One item per line</span>
+            </div>
+            <textarea
+              rows={5}
+              value={vegItemsText}
+              onChange={(e) => setVegItemsText(e.target.value)}
+              placeholder={"Paneer Tikka\nKaju Masala\nButter Naan\nGulab Jamun"}
+              className="w-full rounded-xl border-2 border-emerald-200 bg-white p-3 text-xs font-medium outline-none focus:border-emerald-600 text-[#193A40]"
+            />
+          </div>
+
+          <div className="rounded-2xl border-2 border-rose-300 bg-rose-50/40 p-4 space-y-2">
+            <div className="flex items-center justify-between">
+              <label className="text-xs font-black text-rose-900 flex items-center gap-1.5">
+                <span className="h-2.5 w-2.5 rounded-full bg-rose-600 inline-block" />
+                Non-Veg Special Items
+              </label>
+              <span className="text-[10px] font-bold text-rose-700">One item per line</span>
+            </div>
+            <textarea
+              rows={5}
+              value={nonVegItemsText}
+              onChange={(e) => setNonVegItemsText(e.target.value)}
+              placeholder={"Chicken Tikka Masala\nMutton Rogan Josh\nEgg Biryani"}
+              className="w-full rounded-xl border-2 border-rose-200 bg-white p-3 text-xs font-medium outline-none focus:border-rose-600 text-[#193A40]"
+            />
+          </div>
         </div>
 
         <button
