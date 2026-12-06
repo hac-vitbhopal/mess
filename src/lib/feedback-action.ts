@@ -2,7 +2,7 @@
 
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
-import admin from "firebase-admin";
+// import admin from "firebase-admin";
 import { adminAuth, adminDb } from "./firebase-admin";
 import { checkRateLimit, sanitizePlainText } from "./security";
 import {
@@ -71,17 +71,17 @@ export const submitFeedbackWithSheetSync = createServerFn({ method: "POST" })
     const createdAtIst = formatIstTimestamp();
 
     const docRef = adminDb.collection("item_feedback").doc();
-    await docRef.set({
-      studentName: cleanName,
-      studentEmail: cleanEmail,
-      messId: cleanMessId,
-      mealKey: data.mealKey,
-      itemName: cleanItemName,
-      rating: data.rating,
-      comment: cleanComment,
-      status: "unsolved",
-      createdAt: admin.firestore.FieldValue.serverTimestamp(),
-    });
+await docRef.set({
+  studentName: cleanName,
+  studentEmail: cleanEmail,
+  messId: cleanMessId,
+  mealKey: data.mealKey,
+  itemName: cleanItemName,
+  rating: data.rating,
+  comment: cleanComment,
+  status: "unsolved",
+  createdAt: new Date(),
+});
 
     try {
       await syncComplaintToSheetSync({
