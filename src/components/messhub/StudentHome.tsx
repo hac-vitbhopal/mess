@@ -1227,6 +1227,7 @@ function MealSheet({
             ) : (
               <li className="text-sm text-[#193A40]/70 italic py-4 text-center">
                 No items designated for this meal.
+                
               </li>
             )}
           </ul>
