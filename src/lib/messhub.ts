@@ -707,6 +707,7 @@ export async function submitItemFeedback(
     });
     console.info(`[Firestore + Sheet] Item feedback submitted for ${feedback.itemName}`);
   } catch (error) {
+    console.warn("[submitItemFeedback] Server sync failed, falling back to Firestore:", error);
     if (!db) throw error;
     await addDoc(collection(db, "item_feedback"), {
       ...feedback,
