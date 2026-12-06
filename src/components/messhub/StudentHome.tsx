@@ -1,7 +1,22 @@
 import { useEffect, useMemo, useState } from "react";
 import { db } from "@/lib/firebase";
-import { DishFeedbackSchema, checkRateLimit, countFeedbackCommentWords, MIN_FEEDBACK_COMMENT_WORDS } from "@/lib/security";
-import { collection, query, where, orderBy, onSnapshot, doc, getDoc, getDocs, limit } from "firebase/firestore";
+import {
+  DishFeedbackSchema,
+  checkRateLimit,
+  countFeedbackCommentWords,
+  MIN_FEEDBACK_COMMENT_WORDS,
+} from "@/lib/security";
+import {
+  collection,
+  query,
+  where,
+  orderBy,
+  onSnapshot,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+} from "firebase/firestore";
 import { z } from "zod";
 import {
   MEAL_DEFS,
@@ -21,7 +36,6 @@ import {
   type SpecialOverride,
 } from "@/lib/messhub";
 import { Star, Sparkles, ChevronDown, ChevronUp, Download } from "lucide-react";
-// import { NavratriStudentWidget } from "@/components/messhub/NavratriSpecial";
 import { MessCountdownTimer } from "@/components/ui/MessCountdownTimer";
 import { StudentClock } from "@/components/messhub/StudentClock";
 import { submitComplaint } from "@/lib/complaint-action";
@@ -29,18 +43,40 @@ import { MyFeedback } from "@/components/messhub/MyFeedback";
 import { NavratriStudentWidget } from "./NavratriSpecial";
 
 const CATEGORIES = ["Food quality", "Hygiene", "Timing", "Staff behavior", "Other"] as const;
+const FRIENDLY_NETWORK_ERROR = "Network error. Please check your connection and try again.";
+
+function formatFriendlyNetworkError(_err: unknown): string {
+  return FRIENDLY_NETWORK_ERROR;
+}
 
 const complaintSchema = z.object({
   category: z.enum(CATEGORIES),
   message: z.string().trim().min(10, "Please describe the issue (min 10 chars)").max(3000),
 });
 
-export function StudentHome({ profile, onSignOut }: { profile: StudentProfile; onSignOut: () => void }) {
-  return <StudentClock>{(now) => <StudentHomeContents profile={profile} onSignOut={onSignOut} now={now} />}</StudentClock>;
+export function StudentHome({
+  profile,
+  onSignOut,
+}: {
+  profile: StudentProfile;
+  onSignOut: () => void;
+}) {
+  return (
+    <StudentClock>
+      {(now) => <StudentHomeContents profile={profile} onSignOut={onSignOut} now={now} />}
+    </StudentClock>
+  );
 }
 
-function StudentHomeContents({ profile, onSignOut, now }: { profile: StudentProfile; onSignOut: () => void; now: Date }) {
-
+function StudentHomeContents({
+  profile,
+  onSignOut,
+  now,
+}: {
+  profile: StudentProfile;
+  onSignOut: () => void;
+  now: Date;
+}) {
   // 📱 PWA Install Prompt State
   const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
   const [, setIsInstallable] = useState(false);
@@ -66,7 +102,7 @@ function StudentHomeContents({ profile, onSignOut, now }: { profile: StudentProf
   useEffect(() => {
     if (profile?.name && profile?.messId) {
       logStudentOnboarding(profile).catch((err) =>
-        console.error("[StudentHome] Onboarding active ping error:", err)
+        console.error("[StudentHome] Onboarding active ping error:", err),
       );
     }
   }, [profile]);
@@ -82,7 +118,9 @@ function StudentHomeContents({ profile, onSignOut, now }: { profile: StudentProf
 
   const [overrides, setOverrides] = useState<SpecialOverride[]>([]);
   const [dailyMenu, setDailyMenu] = useState<any>(null);
-  const [menuSource, setMenuSource] = useState<"daily" | "weekly" | "legacy-weekly" | "cache" | null>(null);
+  const [menuSource, setMenuSource] = useState<
+    "daily" | "weekly" | "legacy-weekly" | "cache" | null
+  >(null);
 
   // 🚀 Optimized Version-Gated Sync Hook with Infinite Loop Prevention
   useEffect(() => {
@@ -99,7 +137,7 @@ function StudentHomeContents({ profile, onSignOut, now }: { profile: StudentProf
         const parsed = JSON.parse(cachedData);
         setDailyMenu(parsed);
         setMenuSource("cache");
-      } catch (e) {
+      } catch {
         localStorage.removeItem(weeklyCacheKey);
       }
     }
@@ -107,109 +145,129 @@ function StudentHomeContents({ profile, onSignOut, now }: { profile: StudentProf
     // 2. Tiny metadata version listener
     const metaDocRef = doc(firestoreDb, "mess_meta", profile.messId);
 
-    const unsubscribeMeta = onSnapshot(metaDocRef, async (metaSnap) => {
-      try {
-        const remoteVersion = metaSnap.exists() ? metaSnap.data().version || 1 : 1;
-        const localVersion = Number(localStorage.getItem(versionKey) || 0);
+    const unsubscribeMeta = onSnapshot(
+      metaDocRef,
+      async (metaSnap) => {
+        try {
+          const remoteVersion = metaSnap.exists() ? metaSnap.data().version || 1 : 1;
+          const localVersion = Number(localStorage.getItem(versionKey) || 0);
 
-        // If version matches and we already have state loaded, do nothing
-        if (localVersion === remoteVersion && cachedData) {
-          return;
-        }
+          if (localVersion === remoteVersion && cachedData) {
+            return;
+          }
 
-        // 3. Fetch fresh data from Firestore only on true version mismatch
-        const dailyDocRef = doc(firestoreDb, "daily_menus", `${profile.messId}_${todayDateStr}`);
-        const dailySnap = await getDoc(dailyDocRef);
-        let menu = null;
-        let source: "daily" | "weekly" | "legacy-weekly" = "daily";
+          const dailyDocRef = doc(firestoreDb, "daily_menus", `${profile.messId}_${todayDateStr}`);
+          const dailySnap = await getDoc(dailyDocRef);
+          let menu = null;
+          let source: "daily" | "weekly" | "legacy-weekly" = "daily";
 
-        if (dailySnap.exists()) {
-          menu = dailySnap.data();
-          source = "daily";
-        } else {
-          const weeklyDocRef = doc(firestoreDb, "mess_menus", `${profile.messId}_day_${activeWeekday}`);
-          const weeklySnap = await getDoc(weeklyDocRef);
-          menu = weeklySnap.exists() ? weeklySnap.data() : null;
-          source = "weekly";
-        }
+          if (dailySnap.exists()) {
+            menu = dailySnap.data();
+            source = "daily";
+          } else {
+            const weeklyDocRef = doc(
+              firestoreDb,
+              "mess_menus",
+              `${profile.messId}_day_${activeWeekday}`,
+            );
+            const weeklySnap = await getDoc(weeklyDocRef);
+            menu = weeklySnap.exists() ? weeklySnap.data() : null;
+            source = "weekly";
+          }
 
-        if (!menu) {
-          const olderWeeklyDocRef = doc(firestoreDb, "mess_menus", `${profile.messId}_${activeWeekday}`);
-          const olderWeeklySnap = await getDoc(olderWeeklyDocRef);
-          menu = olderWeeklySnap.exists() ? olderWeeklySnap.data() : null;
-          source = "legacy-weekly";
-        }
+          if (!menu) {
+            const olderWeeklyDocRef = doc(
+              firestoreDb,
+              "mess_menus",
+              `${profile.messId}_${activeWeekday}`,
+            );
+            const olderWeeklySnap = await getDoc(olderWeeklyDocRef);
+            menu = olderWeeklySnap.exists() ? olderWeeklySnap.data() : null;
+            source = "legacy-weekly";
+          }
 
-        if (menu) {
-          localStorage.setItem(weeklyCacheKey, JSON.stringify(menu));
-          localStorage.setItem(versionKey, String(remoteVersion));
-        } else {
-          localStorage.removeItem(weeklyCacheKey);
-        }
-
-        setDailyMenu(menu);
-        setMenuSource(source);
-      } catch (err) {
-       console.warn("[OfflineMode] Network offline or restricted. Serving secure local cache.");
-        if (cachedData) {
-          try {
-            const parsed = JSON.parse(cachedData);
-            setDailyMenu(parsed);
-            setMenuSource("cache");
-          } catch (e) {
+          if (menu) {
+            localStorage.setItem(weeklyCacheKey, JSON.stringify(menu));
+            localStorage.setItem(versionKey, String(remoteVersion));
+          } else {
             localStorage.removeItem(weeklyCacheKey);
           }
+
+          setDailyMenu(menu);
+          setMenuSource(source);
+        } catch {
+          console.warn("[NetworkError] Falling back to cached/weekly menu.");
+          if (cachedData) {
+            try {
+              const parsed = JSON.parse(cachedData);
+              setDailyMenu(parsed);
+              setMenuSource("cache");
+            } catch {
+              localStorage.removeItem(weeklyCacheKey);
+            }
+          }
         }
-      }
-    }, (error) => {
-      // Handle network disconnection or insufficient permission errors gracefully offline
-      console.warn("[CacheSync] Snapshot stream interrupted. Using local state.");
-      if (cachedData) {
-        try {
-          setDailyMenu(JSON.parse(cachedData));
-          setMenuSource("cache");
-        } catch (e) {
-          // Fallback safe
+      },
+      () => {
+        console.warn("[NetworkError] Menu stream interrupted; serving local cache.");
+        if (cachedData) {
+          try {
+            setDailyMenu(JSON.parse(cachedData));
+            setMenuSource("cache");
+          } catch {
+            // Fallback safe
+          }
         }
-      }
-    });
+      },
+    );
     return () => {
       unsubscribeMeta();
     };
-  }, [profile?.messId, todayDateStr]); // Removed activeWeekday if it fluctuates, or keep primitive
+  }, [profile?.messId, todayDateStr]);
 
   useEffect(() => {
     if (!db || !profile?.messId) return;
 
-    const q = query(
-      collection(db, "mess_overrides"),
-      where("messId", "==", profile.messId)
-    );
+    const q = query(collection(db, "mess_overrides"), where("messId", "==", profile.messId));
 
-    const unsub = onSnapshot(q, (snapshot) => {
-      setOverrides(snapshot.docs.map((docItem) => docItem.data() as SpecialOverride));
-    });
+    const unsub = onSnapshot(
+      q,
+      (snapshot) => {
+        setOverrides(snapshot.docs.map((docItem) => docItem.data() as SpecialOverride));
+      },
+      () => {
+        console.warn("[NetworkError] Overrides stream unavailable.");
+      },
+    );
 
     return () => unsub();
   }, [profile?.messId, todayDateStr]);
 
   const activeOverride = useMemo(() => {
-    return overrides.find((data) => {
-      if (data.date !== todayDateStr) return false;
-      const [startH, startM] = (data.startTime || "00:00").split(":").map(Number);
-      const [endH, endM] = (data.endTime || "23:59").split(":").map(Number);
-      const startDateTime = new Date(now);
-      startDateTime.setHours(startH, startM, 0, 0);
-      const endDateTime = new Date(now);
-      endDateTime.setHours(endH, endM, 0, 0);
-      return now >= startDateTime && now <= endDateTime;
-    }) ?? null;
+    return (
+      overrides.find((data) => {
+        if (data.date !== todayDateStr) return false;
+        const [startH, startM] = (data.startTime || "00:00").split(":").map(Number);
+        const [endH, endM] = (data.endTime || "23:59").split(":").map(Number);
+        const startDateTime = new Date(now);
+        startDateTime.setHours(startH, startM, 0, 0);
+        const endDateTime = new Date(now);
+        endDateTime.setHours(endH, endM, 0, 0);
+        return now >= startDateTime && now <= endDateTime;
+      }) ?? null
+    );
   }, [overrides, todayDateStr, now]);
 
-  // Original base menu strictly untouched
   const baseMenu = useMemo(() => {
     if (dailyMenu) return dailyMenu;
-    return HARDCODED_WEEKLY_MENUS[profile.messId]?.[activeWeekday] || { breakfast: [], lunch: [], snacks: [], dinner: [] };
+    return (
+      HARDCODED_WEEKLY_MENUS[profile.messId]?.[activeWeekday] || {
+        breakfast: [],
+        lunch: [],
+        snacks: [],
+        dinner: [],
+      }
+    );
   }, [dailyMenu, profile.messId, activeWeekday]);
 
   useEffect(() => {
@@ -239,16 +297,16 @@ function StudentHomeContents({ profile, onSignOut, now }: { profile: StudentProf
     food_sutra: { name: "Food Sutra", subtitle: "" },
     safal: { name: "Safal", subtitle: "" },
     anchor: { name: "Anchor", subtitle: "" },
-    ab_catering: { name: "AB Catering", subtitle: "" }
+    ab_catering: { name: "AB Catering", subtitle: "" },
   };
-  
+
   const activeMess = messMeta[profile.messId] || { name: profile.messId.toUpperCase() };
   const messLabelStr = `${activeMess.name}${activeMess.subtitle ? ` (${activeMess.subtitle})` : ""} Mess`;
 
   const { current, next } = useMemo(() => currentAndNextMeal(now), [now]);
   const focus = current ?? next ?? MEAL_DEFS[0];
   const focusIsLive = current !== null;
-  
+
   const countdown = focusIsLive
     ? countdownTo(focus.endH, focus.endM, now)
     : countdownTo(focus.startH, focus.startM, now);
@@ -261,10 +319,11 @@ function StudentHomeContents({ profile, onSignOut, now }: { profile: StudentProf
     if (focusIsLive && focus && lastNotifiedKey !== focus.key) {
       const items = baseMenu[focus.key] ?? [];
 
-      const itemString = items
-        .slice(0, 3)
-        .map((i: any) => typeof i === "object" ? i.name : i)
-        .join(", ") + (items.length > 3 ? "..." : "");
+      const itemString =
+        items
+          .slice(0, 3)
+          .map((i: any) => (typeof i === "object" ? i.name : i))
+          .join(", ") + (items.length > 3 ? "..." : "");
 
       const alertConfig = {
         title: `🍽️ ${focus.name} is Live!`,
@@ -280,7 +339,7 @@ function StudentHomeContents({ profile, onSignOut, now }: { profile: StudentProf
           renotify: true,
           requireInteraction: false,
           vibrate: [200, 100, 200],
-          data: { url: "/" }
+          data: { url: "/" },
         } as any);
       });
 
@@ -306,26 +365,32 @@ function StudentHomeContents({ profile, onSignOut, now }: { profile: StudentProf
     const broadcastQuery = query(
       collection(db, "broadcasts"),
       where("messId", "in", [profile.messId, "all"]),
-      orderBy("createdAt", "desc")
-      , limit(10)
+      orderBy("createdAt", "desc"),
+      limit(10),
     );
 
     let cancelled = false;
-    getDocs(broadcastQuery).then((snapshot) => {
-      if (cancelled) return;
-      const list = snapshot.docs
-        .map(docItem => ({
+    getDocs(broadcastQuery)
+      .then((snapshot) => {
+        if (cancelled) return;
+        const list = snapshot.docs.map((docItem) => ({
           id: docItem.id,
           messId: docItem.data().messId,
           title: docItem.data().title,
-          body: docItem.data().body
+          body: docItem.data().body,
         }));
 
-      setBroadcasts(list);
-      localStorage.setItem(cacheKey, JSON.stringify({ expiresAt: Date.now() + maxAgeMs, items: list }));
-    }).catch((err) => console.error("[StudentHome] Error loading broadcasts:", err));
+        setBroadcasts(list);
+        localStorage.setItem(
+          cacheKey,
+          JSON.stringify({ expiresAt: Date.now() + maxAgeMs, items: list }),
+        );
+      })
+      .catch((err) => console.warn("[NetworkError] Broadcast fetch failed:", err));
 
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+    };
   }, [profile.messId]);
 
   async function handleFeedbackSubmit(e: React.FormEvent) {
@@ -339,16 +404,18 @@ function StudentHomeContents({ profile, onSignOut, now }: { profile: StudentProf
     }
 
     setIsSubmittingFeedback(true);
-    
+
     try {
-      await submitComplaint({ data: {
-        name: profile.name || "VIT Student",
-        email: profile.email || "unknown@vitbhopal.ac.in",
-        mess: messLabelStr,
-        messId: profile.messId,
-        category,
-        message: feedbackMessage.trim(),
-      } });
+      await submitComplaint({
+        data: {
+          name: profile.name || "VIT Student",
+          email: profile.email || "unknown@vitbhopal.ac.in",
+          mess: messLabelStr,
+          messId: profile.messId,
+          category,
+          message: feedbackMessage.trim(),
+        },
+      });
 
       setComplaintSent(true);
       setFeedbackMessage("");
@@ -357,11 +424,7 @@ function StudentHomeContents({ profile, onSignOut, now }: { profile: StudentProf
       }, 4000);
     } catch (err) {
       console.error("Failed to submit complaint:", err);
-      setComplaintError(
-        err instanceof Error && err.message
-          ? err.message
-          : "Failed to send complaint. Please try again."
-      );
+      setComplaintError(formatFriendlyNetworkError(err));
     } finally {
       setIsSubmittingFeedback(false);
     }
@@ -392,13 +455,16 @@ function StudentHomeContents({ profile, onSignOut, now }: { profile: StudentProf
 
   return (
     <div className="min-h-screen bg-[#E9F7F4] pb-28 font-sans select-none relative text-[#193A40]">
-      
       {/* Header */}
       <header className="safe-top px-5 pt-4 pb-4 bg-[#FFFFFF] border-b border-[#B5DED4]">
         <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-3">
           <div className="min-w-0">
             <p className="text-xs uppercase tracking-wider text-[#193A40]/70 font-semibold">
-              {now.toLocaleDateString(undefined, { weekday: "long", month: "short", day: "numeric" })}
+              {now.toLocaleDateString(undefined, {
+                weekday: "long",
+                month: "short",
+                day: "numeric",
+              })}
             </p>
             <h1 className="truncate text-2xl font-black text-[#193A40]">
               {greetingFor(now)}, {profile.name.split(" ")[0]}
@@ -435,10 +501,12 @@ function StudentHomeContents({ profile, onSignOut, now }: { profile: StudentProf
               className="group text-xs font-bold text-[#007F86] flex items-center gap-1 cursor-pointer hover:underline"
             >
               <span>View full schedule</span>
-              <span className="transition-transform duration-200 group-hover:translate-x-0.5">&rarr;</span>
+              <span className="transition-transform duration-200 group-hover:translate-x-0.5">
+                &rarr;
+              </span>
             </button>
           </div>
-          
+
           <ul className="mt-3.5 grid grid-cols-2 gap-x-6 gap-y-2 text-sm text-[#193A40]">
             {(() => {
               const focusItems = baseMenu[focus.key] ?? [];
@@ -468,7 +536,11 @@ function StudentHomeContents({ profile, onSignOut, now }: { profile: StudentProf
             <div>
               <h3 className="text-lg font-black text-[#193A40]">Today's menu</h3>
               <p className="text-xs text-[#193A40]/70 font-medium">
-                {now.toLocaleDateString(undefined, { weekday: "long", month: "short", day: "numeric" })}
+                {now.toLocaleDateString(undefined, {
+                  weekday: "long",
+                  month: "short",
+                  day: "numeric",
+                })}
               </p>
             </div>
             {menuSource && menuSource !== "daily" && menuSource !== "cache" && (
@@ -488,7 +560,9 @@ function StudentHomeContents({ profile, onSignOut, now }: { profile: StudentProf
                     ✨ Special Menu Upgrade
                   </span>
                   <h4 className="text-sm font-black text-[#193A40] mt-1">{activeOverride.label}</h4>
-                  <p className="text-[11px] text-[#193A40]/80 font-medium">Upgraded meal items added for today's service:</p>
+                  <p className="text-[11px] text-[#193A40]/80 font-medium">
+                    Upgraded meal items added for today's service:
+                  </p>
                 </div>
               </div>
 
@@ -498,7 +572,10 @@ function StudentHomeContents({ profile, onSignOut, now }: { profile: StudentProf
                   if (pushedItems.length === 0) return null;
 
                   return (
-                    <div key={m.key} className="bg-white/90 border border-amber-300 rounded-xl p-2.5 shadow-2xs">
+                    <div
+                      key={m.key}
+                      className="bg-white/90 border border-amber-300 rounded-xl p-2.5 shadow-2xs"
+                    >
                       <div className="flex items-center gap-1.5 text-xs font-bold text-amber-900 mb-1">
                         <span>{m.icon}</span>
                         <span className="capitalize">{m.name}:</span>
@@ -507,8 +584,11 @@ function StudentHomeContents({ profile, onSignOut, now }: { profile: StudentProf
                         {pushedItems.map((it: any, iIdx: number) => {
                           const itemName = typeof it === "object" ? it.name : it;
                           return (
-                            <div key={iIdx} className="text-[11px] text-[#193A40] font-semibold truncate">
-                              • {itemName}
+                            <div
+                              key={iIdx}
+                              className="text-[11px] text-[#193A40] font-semibold truncate"
+                            >
+- {itemName}
                             </div>
                           );
                         })}
@@ -526,7 +606,7 @@ function StudentHomeContents({ profile, onSignOut, now }: { profile: StudentProf
           {MEAL_DEFS.map((m) => {
             const isLive = mealStatus(m, now) === "live";
             const mealItems = baseMenu[m.key] ?? [];
-            
+
             return (
               <button
                 key={m.key}
@@ -553,8 +633,11 @@ function StudentHomeContents({ profile, onSignOut, now }: { profile: StudentProf
                     mealItems.slice(0, 2).map((item: any, idx: number) => {
                       const itemName = typeof item === "object" ? item.name : item;
                       return (
-                        <div key={idx} className="text-[11px] text-[#193A40]/80 truncate block font-medium">
-                          • {itemName}
+                        <div
+                          key={idx}
+                          className="text-[11px] text-[#193A40]/80 truncate block font-medium"
+                        >
+- {itemName}
                         </div>
                       );
                     })
@@ -581,11 +664,12 @@ function StudentHomeContents({ profile, onSignOut, now }: { profile: StudentProf
             <p className="text-sm italic text-[#193A40]/70 py-2">No announcements at this time.</p>
           ) : (
             broadcasts.map((b) => (
-              <article key={b.id} className="rounded-2xl border-2 border-[#B5DED4] bg-[#FFFFFF] p-4 shadow-sm">
+              <article
+                key={b.id}
+                className="rounded-2xl border-2 border-[#B5DED4] bg-[#FFFFFF] p-4 shadow-sm"
+              >
                 <h4 className="font-bold text-[#193A40]">{b.title}</h4>
-                <p className="mt-1 text-sm text-[#193A40]/80">
-                  {renderBroadcastBody(b)}
-                </p>
+                <p className="mt-1 text-sm text-[#193A40]/80">{renderBroadcastBody(b)}</p>
               </article>
             ))
           )}
@@ -600,12 +684,18 @@ function StudentHomeContents({ profile, onSignOut, now }: { profile: StudentProf
 
       <section className="mt-8 px-5">
         <div className="rounded-2xl border-2 border-[#B5DED4] bg-[#FFFFFF] p-5 shadow-sm w-full">
-          <h3 className="font-black text-[#193A40] text-sm tracking-tight">Submit a Complaint / Report Issue</h3>
-          <p className="text-[11px] text-[#193A40]/70 mt-0.5 font-medium">Only your mess admin sees this. Be respectful.</p>
-          
+          <h3 className="font-black text-[#193A40] text-sm tracking-tight">
+            Submit a Complaint / Report Issue
+          </h3>
+          <p className="text-[11px] text-[#193A40]/70 mt-0.5 font-medium">
+            Only your mess admin sees this. Be respectful.
+          </p>
+
           {complaintSent ? (
             <div className="mt-4 rounded-2xl border border-emerald-500/30 bg-emerald-500/10 p-5 text-center">
-              <div className="mx-auto grid h-10 w-10 place-items-center rounded-full bg-emerald-600 text-lg text-white font-bold">✓</div>
+              <div className="mx-auto grid h-10 w-10 place-items-center rounded-full bg-emerald-600 text-lg text-white font-bold">
+                ✓
+              </div>
               <h4 className="mt-2 text-sm font-bold text-emerald-900">Complaint received</h4>
               <p className="mt-0.5 text-xs text-emerald-700">Your mess admin has been notified.</p>
             </div>
@@ -620,7 +710,9 @@ function StudentHomeContents({ profile, onSignOut, now }: { profile: StudentProf
                       type="button"
                       onClick={() => setCategory(c)}
                       className={`rounded-full border-2 px-3 py-1 text-xs transition cursor-pointer font-bold ${
-                        category === c ? "border-[#007F86] bg-[#007F86] text-white" : "border-[#B5DED4] bg-[#E9F7F4] text-[#193A40]"
+                        category === c
+                          ? "border-[#007F86] bg-[#007F86] text-white"
+                          : "border-[#B5DED4] bg-[#E9F7F4] text-[#193A40]"
                       }`}
                     >
                       {c}
@@ -630,7 +722,9 @@ function StudentHomeContents({ profile, onSignOut, now }: { profile: StudentProf
               </div>
 
               <div>
-                <span className="mb-1.5 block text-xs font-bold text-[#193A40]">What happened?</span>
+                <span className="mb-1.5 block text-xs font-bold text-[#193A40]">
+                  What happened?
+                </span>
                 <textarea
                   rows={4}
                   value={feedbackMessage}
@@ -638,11 +732,16 @@ function StudentHomeContents({ profile, onSignOut, now }: { profile: StudentProf
                   placeholder="Describe the issue (min 10 chars)…"
                   className="w-full resize-none rounded-xl border-2 border-[#B5DED4] bg-[#E9F7F4]/30 px-3 py-2.5 text-xs font-medium outline-none focus:border-[#007F86] transition text-[#193A40]"
                 />
-                <div className="mt-1 text-right text-[10px] text-[#193A40]/60">{feedbackMessage.length} / 3000</div>
+                <div className="mt-1 text-right text-[10px] text-[#193A40]/60">
+                  {feedbackMessage.length} / 3000
+                </div>
               </div>
 
               {complaintError && (
-                <div role="alert" className="rounded-xl bg-red-100 px-3 py-2 text-xs text-red-700 font-medium border border-red-200">
+                <div
+                  role="alert"
+                  className="rounded-xl bg-red-100 px-3 py-2 text-xs text-red-700 font-medium border border-red-200"
+                >
                   {complaintError}
                 </div>
               )}
@@ -668,7 +767,9 @@ function StudentHomeContents({ profile, onSignOut, now }: { profile: StudentProf
             </div>
             <div>
               <h4 className="text-xs font-bold text-[#193A40]">Install VITMESS App</h4>
-              <p className="text-[11px] text-[#193A40]/70">Add to home screen for offline support &amp; fast access.</p>
+              <p className="text-[11px] text-[#193A40]/70">
+                Add to home screen for offline support &amp; fast access.
+              </p>
             </div>
           </div>
           <button
@@ -681,7 +782,9 @@ function StudentHomeContents({ profile, onSignOut, now }: { profile: StudentProf
                   setDeferredPrompt(null);
                 }
               } else {
-                alert("To install VITMESS, tap your browser's menu (...) or share icon and select 'Add to Home Screen'.");
+                alert(
+                  "To install VITMESS, tap your browser's menu (...) or share icon and select 'Add to Home Screen'.",
+                );
               }
             }}
             className="bg-[#007F86] text-white px-4 py-2.5 rounded-xl text-xs font-bold shadow-xs transition hover:opacity-90 cursor-pointer shrink-0"
@@ -709,7 +812,13 @@ function StudentHomeContents({ profile, onSignOut, now }: { profile: StudentProf
   );
 }
 
-function DailyItemFeedbackCard({ profile, currentMenu }: { profile: StudentProfile; currentMenu: any }) {
+function DailyItemFeedbackCard({
+  profile,
+  currentMenu,
+}: {
+  profile: StudentProfile;
+  currentMenu: any;
+}) {
   const [selectedMeal, setSelectedMeal] = useState<MealKey>("lunch");
   const [selectedDishes, setSelectedDishes] = useState<string[]>([]);
   const [rating, setRating] = useState<number>(5);
@@ -728,7 +837,7 @@ function DailyItemFeedbackCard({ profile, currentMenu }: { profile: StudentProfi
 
   const toggleDishSelection = (dish: string) => {
     setSelectedDishes((prev) =>
-      prev.includes(dish) ? prev.filter((d) => d !== dish) : [...prev, dish]
+      prev.includes(dish) ? prev.filter((d) => d !== dish) : [...prev, dish],
     );
   };
 
@@ -769,13 +878,15 @@ function DailyItemFeedbackCard({ profile, currentMenu }: { profile: StudentProfi
         }
       }
 
-      alert(`⭐ Thank you ${profile.name.split(" ")[0]}! Your feedback for ${selectedDishes.length} items has been logged.`);
+      alert(
+        `⭐ Thank you ${profile.name.split(" ")[0]}! Your feedback for ${selectedDishes.length} items has been logged.`,
+      );
       setSelectedDishes([]);
       setComment("");
       setRating(5);
     } catch (err) {
       console.error(err);
-      alert("Failed to submit feedback. Please try again.");
+      alert(`⚠️ ${formatFriendlyNetworkError(err)}`);
     } finally {
       setIsSubmitting(false);
     }
@@ -822,13 +933,19 @@ function DailyItemFeedbackCard({ profile, currentMenu }: { profile: StudentProfi
                     type="button"
                     onClick={() => toggleDishSelection(dish)}
                     className={`w-full flex items-center justify-between px-3 py-2 rounded-lg text-xs font-semibold transition cursor-pointer ${
-                      isChecked ? "bg-[#007F86]/10 border-2 border-[#007F86] text-[#193A40]" : "bg-[#FFFFFF] border border-[#B5DED4] text-[#193A40]/80 hover:text-[#193A40]"
+                      isChecked
+                        ? "bg-[#007F86]/10 border-2 border-[#007F86] text-[#193A40]"
+                        : "bg-[#FFFFFF] border border-[#B5DED4] text-[#193A40]/80 hover:text-[#193A40]"
                     }`}
                   >
                     <span className="truncate">{dish}</span>
-                    <span className={`w-4 h-4 rounded-md border flex items-center justify-center text-[10px] font-bold ${
-                      isChecked ? "bg-[#007F86] border-[#007F86] text-white" : "border-[#193A40]/30 bg-[#FFFFFF]"
-                    }`}>
+                    <span
+                      className={`w-4 h-4 rounded-md border flex items-center justify-center text-[10px] font-bold ${
+                        isChecked
+                          ? "bg-[#007F86] border-[#007F86] text-white"
+                          : "border-[#193A40]/30 bg-[#FFFFFF]"
+                      }`}
+                    >
                       {isChecked ? "✓" : ""}
                     </span>
                   </button>
@@ -836,7 +953,9 @@ function DailyItemFeedbackCard({ profile, currentMenu }: { profile: StudentProfi
               })}
             </div>
           ) : (
-            <p className="text-xs italic text-[#193A40]/60 py-1">No items listed for {selectedMeal} today.</p>
+            <p className="text-xs italic text-[#193A40]/60 py-1">
+              No items listed for {selectedMeal} today.
+            </p>
           )}
         </div>
 
@@ -873,29 +992,49 @@ function DailyItemFeedbackCard({ profile, currentMenu }: { profile: StudentProfi
             placeholder="e.g. The roti was fresh but the dal was too salty."
             className="w-full resize-none rounded-xl border-2 border-[#B5DED4] bg-[#E9F7F4]/30 px-3 py-2 text-xs font-medium outline-none focus:border-[#007F86] transition text-[#193A40]"
           />
-          <p className={`mt-1 text-right text-[10px] font-medium ${commentWordCount >= MIN_FEEDBACK_COMMENT_WORDS ? "text-emerald-700" : "text-[#193A40]/60"}`}>
+          <p
+            className={`mt-1 text-right text-[10px] font-medium ${commentWordCount >= MIN_FEEDBACK_COMMENT_WORDS ? "text-emerald-700" : "text-[#193A40]/60"}`}
+          >
             {commentWordCount} / {MIN_FEEDBACK_COMMENT_WORDS} words minimum
           </p>
         </div>
 
         <button
           type="submit"
-          disabled={isSubmitting || selectedDishes.length === 0 || commentWordCount < MIN_FEEDBACK_COMMENT_WORDS}
+          disabled={
+            isSubmitting ||
+            selectedDishes.length === 0 ||
+            commentWordCount < MIN_FEEDBACK_COMMENT_WORDS
+          }
           className="w-full rounded-xl bg-[#007F86] text-white py-2.5 text-xs font-bold shadow-md active:scale-[0.99] transition disabled:opacity-40 cursor-pointer hover:opacity-90"
         >
-          {isSubmitting ? "Submitting Ratings..." : `Submit Feedback (${selectedDishes.length} selected)`}
+          {isSubmitting
+            ? "Submitting Ratings..."
+            : `Submit Feedback (${selectedDishes.length} selected)`}
         </button>
       </form>
     </div>
   );
 }
 
-function MealSheet({ mealKey, items, date, onClose }: { mealKey: MealKey; items: any[]; date: Date; onClose: () => void }) {
+function MealSheet({
+  mealKey,
+  items,
+  date,
+  onClose,
+}: {
+  mealKey: MealKey;
+  items: any[];
+  date: Date;
+  onClose: () => void;
+}) {
   const def = MEAL_DEFS.find((m) => m.key === mealKey)!;
   const [expandedDishes, setExpandedDishes] = useState<Record<number, boolean>>({});
 
   useEffect(() => {
-    function onEsc(e: KeyboardEvent) { if (e.key === "Escape") onClose(); }
+    function onEsc(e: KeyboardEvent) {
+      if (e.key === "Escape") onClose();
+    }
     window.addEventListener("keydown", onEsc);
     document.body.style.overflow = "hidden";
     return () => {
@@ -909,22 +1048,45 @@ function MealSheet({ mealKey, items, date, onClose }: { mealKey: MealKey; items:
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center" role="dialog" aria-modal="true">
-      <button aria-label="Close" onClick={onClose} className="absolute inset-0 bg-black/40 backdrop-blur-sm cursor-pointer" />
+    <div
+      className="fixed inset-0 z-50 flex items-end justify-center"
+      role="dialog"
+      aria-modal="true"
+    >
+      <button
+        aria-label="Close"
+        onClick={onClose}
+        className="absolute inset-0 bg-black/40 backdrop-blur-sm cursor-pointer"
+      />
       <div className="relative w-full max-w-md rounded-t-3xl bg-[#FFFFFF] p-6 pb-8 shadow-2xl safe-bottom max-h-[85vh] overflow-y-auto border-t-2 border-[#B5DED4]">
         <div className="mx-auto -mt-2 mb-4 h-1.5 w-10 rounded-full bg-[#B5DED4]" />
         <div className="flex items-start justify-between gap-3">
           <div>
             <div className="text-3xl">{def.icon}</div>
             <h3 className="mt-1 text-2xl font-black text-[#193A40]">{def.name}</h3>
-            <p className="text-sm font-medium text-[#193A40]/80">{formatTime(def.startH, def.startM)} – {formatTime(def.endH, def.endM)}</p>
-            <p className="mt-0.5 text-xs text-[#193A40]/60">{date.toLocaleDateString(undefined, { weekday: "long", month: "short", day: "numeric" })}</p>
+            <p className="text-sm font-medium text-[#193A40]/80">
+              {formatTime(def.startH, def.startM)} – {formatTime(def.endH, def.endM)}
+            </p>
+            <p className="mt-0.5 text-xs text-[#193A40]/60">
+              {date.toLocaleDateString(undefined, {
+                weekday: "long",
+                month: "short",
+                day: "numeric",
+              })}
+            </p>
           </div>
-          <button onClick={onClose} className="grid h-9 w-9 place-items-center rounded-full border-2 border-[#B5DED4] bg-[#E9F7F4] text-lg font-bold cursor-pointer text-[#193A40]">×</button>
+          <button
+            onClick={onClose}
+            className="grid h-9 w-9 place-items-center rounded-full border-2 border-[#B5DED4] bg-[#E9F7F4] text-lg font-bold cursor-pointer text-[#193A40]"
+          >
+            ×
+          </button>
         </div>
 
         <div className="mt-5">
-          <div className="text-xs font-bold uppercase tracking-wider text-[#193A40]/70">Menu Items & Nutrition</div>
+          <div className="text-xs font-bold uppercase tracking-wider text-[#193A40]/70">
+            Menu Items & Nutrition
+          </div>
           <ul className="mt-2 space-y-3">
             {items.length > 0 ? (
               items.map((item, idx) => {
@@ -934,30 +1096,42 @@ function MealSheet({ mealKey, items, date, onClose }: { mealKey: MealKey; items:
                 const fallbackProfile = generateDishProfile(name, mealKey);
                 const dish = isObject
                   ? {
-                    ...fallbackProfile,
-                    ...sourceItem,
-                    micronutrients: { ...fallbackProfile.micronutrients, ...sourceItem.micronutrients },
-                  }
+                      ...fallbackProfile,
+                      ...sourceItem,
+                      micronutrients: {
+                        ...fallbackProfile.micronutrients,
+                        ...sourceItem.micronutrients,
+                      },
+                    }
                   : fallbackProfile;
                 const isExpanded = !!expandedDishes[idx];
 
-                const activeMicronutrients = Object.entries(dish.micronutrients ?? {}).filter(([_, val]) => typeof val === "number" && val > 0);
+                const activeMicronutrients = Object.entries(dish.micronutrients ?? {}).filter(
+                  ([_, val]) => typeof val === "number" && val > 0,
+                );
 
                 return (
-                  <li key={idx} className="flex flex-col gap-2 rounded-2xl border-2 border-[#B5DED4] bg-[#E9F7F4]/30 p-3.5 text-sm text-[#193A40]">
+                  <li
+                    key={idx}
+                    className="flex flex-col gap-2 rounded-2xl border-2 border-[#B5DED4] bg-[#E9F7F4]/30 p-3.5 text-sm text-[#193A40]"
+                  >
                     <div className="flex items-center justify-between">
                       <div className="flex items-center gap-2">
                         <span className="h-1.5 w-1.5 rounded-full bg-[#007F86] shrink-0" />
                         <span className="text-[#193A40] font-bold">{name}</span>
                       </div>
-                      
+
                       <button
                         type="button"
                         onClick={() => toggleDishExpand(idx)}
                         className="text-[10px] font-bold text-[#007F86] flex items-center gap-1 bg-[#007F86]/10 px-2.5 py-1 rounded-xl cursor-pointer hover:bg-[#007F86]/20 transition border border-[#007F86]/30"
                       >
                         <span>{isExpanded ? "Less" : "Know More"}</span>
-                        {isExpanded ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+                        {isExpanded ? (
+                          <ChevronUp className="w-3 h-3" />
+                        ) : (
+                          <ChevronDown className="w-3 h-3" />
+                        )}
                       </button>
                     </div>
 
@@ -967,7 +1141,8 @@ function MealSheet({ mealKey, items, date, onClose }: { mealKey: MealKey; items:
                       const protein = Number(dish.protein ?? sourceItem.Protein_g);
                       const carbs = Number(dish.carbs ?? sourceItem.Carbs_g);
 
-                      const hasAnyBadge = Boolean(serving) || calories > 0 || protein > 0 || carbs > 0;
+                      const hasAnyBadge =
+                        Boolean(serving) || calories > 0 || protein > 0 || carbs > 0;
                       if (!hasAnyBadge) return null;
 
                       return (
@@ -998,15 +1173,32 @@ function MealSheet({ mealKey, items, date, onClose }: { mealKey: MealKey; items:
 
                     {isExpanded && (
                       <div className="mt-2 pt-3 border-t border-[#B5DED4] space-y-3 text-xs animate-fade-in bg-white p-3 rounded-xl border">
-                        {(dish.description || dish.originStory || dish.funFact || dish.regionalTag) && (
+                        {(dish.description ||
+                          dish.originStory ||
+                          dish.funFact ||
+                          dish.regionalTag) && (
                           <div className="space-y-1">
                             <span className="text-[9px] uppercase font-bold text-[#007F86] flex items-center gap-1">
                               Cultural &amp; Food Profile
                             </span>
-                            {dish.regionalTag && <p className="text-[11px] font-semibold text-teal-800">🌍 {dish.regionalTag}</p>}
-                            {dish.description && <p className="text-[11px] text-[#193A40]">{dish.description}</p>}
-                            {dish.originStory && <p className="text-[11px] text-[#193A40]/70">🏛️ Roots: {dish.originStory}</p>}
-                            {dish.funFact && <p className="text-[11px] text-[#193A40]/70 italic">💡 Trivia: {dish.funFact}</p>}
+                            {dish.regionalTag && (
+                              <p className="text-[11px] font-semibold text-teal-800">
+                                🌍 {dish.regionalTag}
+                              </p>
+                            )}
+                            {dish.description && (
+                              <p className="text-[11px] text-[#193A40]">{dish.description}</p>
+                            )}
+                            {dish.originStory && (
+                              <p className="text-[11px] text-[#193A40]/70">
+                                🏛️ Roots: {dish.originStory}
+                              </p>
+                            )}
+                            {dish.funFact && (
+                              <p className="text-[11px] text-[#193A40]/70 italic">
+                                💡 Trivia: {dish.funFact}
+                              </p>
+                            )}
                           </div>
                         )}
 
@@ -1017,8 +1209,11 @@ function MealSheet({ mealKey, items, date, onClose }: { mealKey: MealKey; items:
                             </span>
                             <div className="flex flex-wrap gap-1.5 pt-1">
                               {activeMicronutrients.map(([key, val]) => (
-                                <span key={key} className="bg-[#E9F7F4] text-[#193A40] px-2 py-0.5 rounded-md text-[10px] font-bold border border-[#B5DED4]">
-                                  {key.replace(/([A-Z])/g, ' $1').toUpperCase()}: {String(val)}
+                                <span
+                                  key={key}
+                                  className="bg-[#E9F7F4] text-[#193A40] px-2 py-0.5 rounded-md text-[10px] font-bold border border-[#B5DED4]"
+                                >
+                                  {key.replace(/([A-Z])/g, " $1").toUpperCase()}: {String(val)}
                                 </span>
                               ))}
                             </div>
@@ -1030,7 +1225,9 @@ function MealSheet({ mealKey, items, date, onClose }: { mealKey: MealKey; items:
                 );
               })
             ) : (
-              <li className="text-sm text-[#193A40]/70 italic py-4 text-center">No items designated for this meal.</li>
+              <li className="text-sm text-[#193A40]/70 italic py-4 text-center">
+                No items designated for this meal.
+              </li>
             )}
           </ul>
         </div>

@@ -19,6 +19,8 @@ type ReplyItem = {
 
 /** A reply counts as read automatically this long after the mess sent it. */
 const AUTO_READ_MS = 72 * 60 * 60 * 1000;
+const FEEDBACK_CACHE_TTL_MS = 3 * 60 * 1000;
+const FRIENDLY_NETWORK_ERROR = "Network error. Please check your connection and try again.";
 
 function repliedMillis(item: ReplyItem): number {
   return item.repliedAt?.toDate?.().getTime() ?? 0;
@@ -37,7 +39,13 @@ export function MyFeedback({ profile }: { profile: StudentProfile }) {
 
   useEffect(() => {
     if (new URLSearchParams(window.location.search).get("section") !== "my-feedback") return;
-    window.setTimeout(() => document.getElementById("my-feedback")?.scrollIntoView({ behavior: "smooth", block: "start" }), 150);
+    window.setTimeout(
+      () =>
+        document
+          .getElementById("my-feedback")
+          ?.scrollIntoView({ behavior: "smooth", block: "start" }),
+      150,
+    );
   }, []);
 
   useEffect(() => {
@@ -45,13 +53,52 @@ export function MyFeedback({ profile }: { profile: StudentProfile }) {
     const firestoreDb = db;
     const authService = auth;
     const studentEmail = profile.email.toLowerCase();
+    const cacheKey = `vitmess.my_feedback.v1:${studentEmail}`;
     let cancelled = false;
     let signedIn = false;
+    let lastFetchedAt = 0;
 
-    const load = () =>
-      Promise.all([
-        getDocs(query(collection(firestoreDb, "item_feedback"), where("studentEmail", "==", studentEmail), limit(50))),
-        getDocs(query(collection(firestoreDb, "complaints"), where("studentEmail", "==", studentEmail), limit(50))),
+    // Instant local load so switching tabs/reloading costs 0 reads within TTL
+    try {
+      const cached = JSON.parse(localStorage.getItem(cacheKey) || "null");
+      if (cached && Array.isArray(cached.items)) {
+        setItems(
+          cached.items.map((entry: any) => ({
+            ...entry,
+            repliedAt: entry.repliedAtMs
+              ? { toDate: () => new Date(entry.repliedAtMs) }
+              : undefined,
+          })),
+        );
+        if (cached.expiresAt > Date.now()) {
+          lastFetchedAt = cached.expiresAt - FEEDBACK_CACHE_TTL_MS;
+        }
+      }
+    } catch {
+      localStorage.removeItem(cacheKey);
+    }
+
+    const load = (force = false) => {
+      if (!force && lastFetchedAt > 0 && Date.now() - lastFetchedAt < FEEDBACK_CACHE_TTL_MS) {
+        return Promise.resolve();
+      }
+      lastFetchedAt = Date.now();
+
+      return Promise.all([
+        getDocs(
+          query(
+            collection(firestoreDb, "item_feedback"),
+            where("studentEmail", "==", studentEmail),
+            limit(30),
+          ),
+        ),
+        getDocs(
+          query(
+            collection(firestoreDb, "complaints"),
+            where("studentEmail", "==", studentEmail),
+            limit(30),
+          ),
+        ),
       ])
         .then(([feedbackSnap, complaintSnap]) => {
           if (cancelled) return;
@@ -92,8 +139,25 @@ export function MyFeedback({ profile }: { profile: StudentProfile }) {
 
           const combined = [...feedbackReplies, ...complaintReplies];
           combined.sort((a, b) => repliedMillis(b) - repliedMillis(a));
-          setItems(combined.slice(0, 20));
+          const sliced = combined.slice(0, 20);
+          setItems(sliced);
           setLoadError("");
+
+          try {
+            localStorage.setItem(
+              cacheKey,
+              JSON.stringify({
+                expiresAt: Date.now() + FEEDBACK_CACHE_TTL_MS,
+                items: sliced.map((entry) => ({
+                  ...entry,
+                  repliedAt: undefined,
+                  repliedAtMs: repliedMillis(entry),
+                })),
+              }),
+            );
+          } catch {
+            // Ignore storage quota errors
+          }
 
           // Auto-mark replies older than 72h as read
           const expiredFeedbackIds = feedbackReplies
@@ -114,40 +178,42 @@ export function MyFeedback({ profile }: { profile: StudentProfile }) {
                     feedbackIds: expiredFeedbackIds,
                     complaintIds: expiredComplaintIds,
                   } as any,
-                })
+                }),
               )
               .catch(() => {});
           }
         })
         .catch((error: { code?: string }) => {
-          console.error("[My feedback] load failed", error);
+          console.warn("[My feedback] load unavailable", error?.code);
           if (cancelled) return;
+          lastFetchedAt = 0;
           setLoadError(
             error?.code === "permission-denied"
               ? "Could not load your feedback. Please sign out and sign in again with your VIT Google account."
-              : `Could not load your feedback (${error?.code || "unknown error"}).`
+              : FRIENDLY_NETWORK_ERROR,
           );
         });
+    };
 
     const stopAuthWatch = onAuthStateChanged(authService, (user) => {
       if (cancelled) return;
       if (user?.email) {
         signedIn = true;
         setLoadError("");
-        void load();
+        void load(false);
       } else {
         signedIn = false;
         setItems([]);
         setLoadError(
           user
             ? "This browser is currently signed in with a staff account (admin or super admin). Open the student app in a private window, or sign in with your VIT Google account."
-            : "Please sign in with your VIT Google account to see replies from your mess."
+            : "Please sign in with your VIT Google account to see replies from your mess.",
         );
       }
     });
 
     const onVisible = () => {
-      if (document.visibilityState === "visible" && signedIn) void load();
+      if (document.visibilityState === "visible" && signedIn) void load(false);
     };
     document.addEventListener("visibilitychange", onVisible);
     window.addEventListener("focus", onVisible);
@@ -170,7 +236,11 @@ export function MyFeedback({ profile }: { profile: StudentProfile }) {
     }
 
     setItems((current) =>
-      current.map((entry) => (entry.id === item.id && entry.source === item.source ? { ...entry, replySeenByStudent: true } : entry))
+      current.map((entry) =>
+        entry.id === item.id && entry.source === item.source
+          ? { ...entry, replySeenByStudent: true }
+          : entry,
+      ),
     );
 
     try {
@@ -182,11 +252,15 @@ export function MyFeedback({ profile }: { profile: StudentProfile }) {
         } as any,
       });
     } catch (error) {
-      console.error("[My feedback] mark read failed", error);
+      console.warn("[My feedback] mark read failed", error);
       setItems((current) =>
-        current.map((entry) => (entry.id === item.id && entry.source === item.source ? { ...entry, replySeenByStudent: false } : entry))
+        current.map((entry) =>
+          entry.id === item.id && entry.source === item.source
+            ? { ...entry, replySeenByStudent: false }
+            : entry,
+        ),
       );
-      setActionError(error instanceof Error && error.message ? error.message : "Could not mark as read. Please try again in a moment.");
+      setActionError(FRIENDLY_NETWORK_ERROR);
     }
   }
 
@@ -198,18 +272,26 @@ export function MyFeedback({ profile }: { profile: StudentProfile }) {
       <div className="rounded-2xl border-2 border-[#B5DED4] bg-white p-5 shadow-sm">
         <h2 className="text-base font-black">
           My feedback &amp; reports{" "}
-          {unread > 0 && <span className="ml-1 rounded-full bg-[#007F86] px-2 py-0.5 text-[10px] text-white">{unread} new</span>}
+          {unread > 0 && (
+            <span className="ml-1 rounded-full bg-[#007F86] px-2 py-0.5 text-[10px] text-white">
+              {unread} new
+            </span>
+          )}
         </h2>
         {loadError && <p className="mt-2 text-xs font-bold text-red-600">{loadError}</p>}
         {actionError && <p className="mt-2 text-xs font-bold text-red-600">{actionError}</p>}
         <div className="mt-3 space-y-2">
           {unreadItems.length === 0 ? (
             <p className="text-xs text-[#193A40]/70">
-              No new replies. When your mess replies to your feedback or complaints, it will appear here.
+              No new replies. When your mess replies to your feedback or complaints, it will appear
+              here.
             </p>
           ) : (
             unreadItems.map((item) => (
-              <article key={`${item.source}-${item.id}`} className="rounded-xl border border-[#B5DED4] p-3 text-xs">
+              <article
+                key={`${item.source}-${item.id}`}
+                className="rounded-xl border border-[#B5DED4] p-3 text-xs"
+              >
                 <p className="font-bold">
                   {item.title}{" "}
                   <span
@@ -220,13 +302,19 @@ export function MyFeedback({ profile }: { profile: StudentProfile }) {
                     ({item.badge})
                   </span>
                 </p>
-                {item.originalText && <p className="mt-1 text-[#193A40]/70">“{item.originalText}”</p>}
+                {item.originalText && (
+                  <p className="mt-1 text-[#193A40]/70">“{item.originalText}”</p>
+                )}
                 <div className="mt-2 flex items-start justify-between gap-2 rounded-lg bg-[#E9F7F4] p-2">
                   <div>
                     <b>Mess reply:</b> {item.replyText}
                     {item.repliedAt?.toDate && (
                       <span className="ml-1 text-[10px] text-[#193A40]/60">
-                        ({item.repliedAt.toDate().toLocaleString([], { dateStyle: "short", timeStyle: "short" })})
+                        (
+                        {item.repliedAt
+                          .toDate()
+                          .toLocaleString([], { dateStyle: "short", timeStyle: "short" })}
+                        )
                       </span>
                     )}
                   </div>
