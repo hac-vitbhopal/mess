@@ -23,7 +23,11 @@ import {
 import { auth, db } from "@/lib/firebase";
 import { signInWithCustomToken } from "firebase/auth";
 import { loginOperator } from "@/lib/operator-auth-action";
-import { replyToComplaint, setComplaintStatus } from "@/lib/complaint-admin-action";
+import {
+  backfillComplaintsToSheet,
+  replyToComplaint,
+  setComplaintStatus,
+} from "@/lib/complaint-admin-action";
 import { ChangeOperatorPassword } from "@/components/messhub/ChangeOperatorPassword";
 import { useOperatorAuth } from "@/lib/use-operator-auth";
 import { ReplyFeedbackBox } from "@/components/messhub/ReplyFeedbackBox";
@@ -40,7 +44,7 @@ import {
   getDocs,
   writeBatch,
   limit,
-  startAfter
+  startAfter,
 } from "firebase/firestore";
 import {
   Plus,
@@ -67,16 +71,20 @@ import {
   ChefHat,
   FileSpreadsheet,
   Download,
+  RefreshCw,
   CheckCircle2,
   CheckSquare,
-  Square
+  Square,
 } from "lucide-react";
 
 export const Route = createFileRoute("/admin")({
   head: () => ({
     meta: [
       { title: "Mess Control Dashboard — VITMESS" },
-      { name: "description", content: "Mess console with pending change tracking, Excel import, and audit history." },
+      {
+        name: "description",
+        content: "Mess console with pending change tracking, Excel import, and audit history.",
+      },
     ],
   }),
   component: AdminGatekeeper,
@@ -203,14 +211,18 @@ function AdminGatekeeper() {
           <Link to="/" className="text-xs font-bold text-[#007F86] transition active:opacity-60">
             &larr; Exit to VITMESS
           </Link>
-          <span className="text-xs font-bold uppercase tracking-widest text-[#193A40]/50">Gateway</span>
+          <span className="text-xs font-bold uppercase tracking-widest text-[#193A40]/50">
+            Gateway
+          </span>
         </header>
 
         <main className="w-full max-w-sm mx-auto text-center flex-1 flex flex-col justify-center">
           <div className="h-14 w-14 rounded-2xl bg-white shadow-sm mx-auto flex items-center justify-center border-2 border-[#B5DED4] text-[#007F86]">
             <Lock className="w-6 h-6" />
           </div>
-          <h1 className="mt-6 text-2xl font-black tracking-tight text-[#193A40]">Enter Mess Access Key</h1>
+          <h1 className="mt-6 text-2xl font-black tracking-tight text-[#193A40]">
+            Enter Mess Access Key
+          </h1>
           <p className="mt-1.5 text-xs text-[#193A40]/70 max-w-[240px] mx-auto font-medium">
             Input the security authorization key issued to your specific dining facility.
           </p>
@@ -220,7 +232,10 @@ function AdminGatekeeper() {
               autoFocus
               type="password"
               value={passcode}
-              onChange={(e) => { setAuthError(false); setPasscode(e.target.value); }}
+              onChange={(e) => {
+                setAuthError(false);
+                setPasscode(e.target.value);
+              }}
               placeholder="••••••••"
               className={`w-full tracking-widest text-center rounded-2xl border-2 bg-white px-4 py-4 text-lg font-bold outline-none transition-all text-[#193A40] ${
                 authError
@@ -230,7 +245,9 @@ function AdminGatekeeper() {
             />
             {authError && (
               <p className="mt-2.5 text-xs font-semibold text-red-600 animate-fade-in">
-                {authMessage && authMessage !== "Invalid password." ? authMessage : "Invalid key code sequence. Try again."}
+                {authMessage && authMessage !== "Invalid password."
+                  ? authMessage
+                  : "Invalid key code sequence. Try again."}
               </p>
             )}
             <button
@@ -256,10 +273,14 @@ function AdminGatekeeper() {
 /* ---------------- Sidebar Dashboard Layout ---------------- */
 
 function LockedMessDashboard({ messId, onSignOut }: { messId: MessId; onSignOut: () => void }) {
-  const [overrides, setOverrides] = useState<Record<string, { label: string; menu: DayMenu }>>(() => {
-    const raw = getOverrides(messId);
-    return raw && typeof raw === "object" ? (raw as Record<string, { label: string; menu: DayMenu }>) : {};
-  });
+  const [overrides, setOverrides] = useState<Record<string, { label: string; menu: DayMenu }>>(
+    () => {
+      const raw = getOverrides(messId);
+      return raw && typeof raw === "object"
+        ? (raw as Record<string, { label: string; menu: DayMenu }>)
+        : {};
+    },
+  );
 
   const [selectedDate, setSelectedDate] = useState<string>(() => {
     const d = new Date();
@@ -267,7 +288,9 @@ function LockedMessDashboard({ messId, onSignOut }: { messId: MessId; onSignOut:
   });
 
   const [showOverrideEditor, setShowOverrideEditor] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<"menu" | "overrides" | "broadcasts" | "feedback" | "complaints" | "audit">("menu");
+  const [activeTab, setActiveTab] = useState<
+    "menu" | "overrides" | "broadcasts" | "feedback" | "complaints" | "audit"
+  >("menu");
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
   const [expandedRecipeIndex, setExpandedRecipeIndex] = useState<string | null>(null);
   const [isImportingExcel, setIsImportingExcel] = useState(false);
@@ -275,6 +298,7 @@ function LockedMessDashboard({ messId, onSignOut }: { messId: MessId; onSignOut:
 
   const [firestoreOverrides, setFirestoreOverrides] = useState<SpecialOverride[]>([]);
   const [auditLogs, setAuditLogs] = useState<any[]>([]);
+const { ready: authReady, claims } = useOperatorAuth();
 
   // 🔒 Kitchen Lock Permission State from Super Admin
   const [isMenuEditingAllowed, setIsMenuEditingAllowed] = useState(false);
@@ -357,22 +381,26 @@ function LockedMessDashboard({ messId, onSignOut }: { messId: MessId; onSignOut:
   }, [messId]);
 
   useEffect(() => {
-    if (!db) return;
-    const firestoreDb = db;
-    const auditQuery = query(
-      collection(firestoreDb, "admin_audit_logs"),
-      where("messId", "==", messId),
-      orderBy("timestamp", "desc")
-    );
+  if (!db || !authReady || !claims?.role) return;
+  const firestoreDb = db;
+  const auditQuery = query(
+    collection(firestoreDb, "admin_audit_logs"),
+    where("messId", "==", messId),
+    orderBy("timestamp", "desc"),
+  );
 
-    const unsub = onSnapshot(auditQuery, (snapshot) => {
+  const unsub = onSnapshot(
+    auditQuery,
+    (snapshot) => {
       setAuditLogs(snapshot.docs.map((d) => ({ id: d.id, ...d.data() })));
-    }, (err) => {
+    },
+    (err) => {
       console.warn("Audit log order notice:", err);
-    });
+    },
+  );
 
-    return () => unsub();
-  }, [messId]);
+  return () => unsub();
+}, [messId, authReady, claims?.role]);
 
   // Load Menu strictly by selectedDate with race condition protection
   useEffect(() => {
@@ -432,9 +460,19 @@ function LockedMessDashboard({ messId, onSignOut }: { messId: MessId; onSignOut:
         addedSugar: 0,
         recipe: { ingredients: "", method: "" },
         micronutrients: {
-          iron: 0, calcium: 0, magnesium: 0, potassium: 0, sodium: 0, zinc: 0,
-          vitaminA: 0, vitaminC: 0, vitaminB12: 0, folate: 0, vitaminD: 0, vitaminB6: 0
-        }
+          iron: 0,
+          calcium: 0,
+          magnesium: 0,
+          potassium: 0,
+          sodium: 0,
+          zinc: 0,
+          vitaminA: 0,
+          vitaminC: 0,
+          vitaminB12: 0,
+          folate: 0,
+          vitaminD: 0,
+          vitaminB6: 0,
+        },
       };
     }
     return {
@@ -469,7 +507,7 @@ function LockedMessDashboard({ messId, onSignOut }: { messId: MessId; onSignOut:
         folate: item.micronutrients?.folate ?? 0,
         vitaminD: item.micronutrients?.vitaminD ?? 0,
         vitaminB6: item.micronutrients?.vitaminB6 ?? 0,
-      }
+      },
     };
   }
 
@@ -480,7 +518,18 @@ function LockedMessDashboard({ messId, onSignOut }: { messId: MessId; onSignOut:
     }
     setMenu((prev) => ({
       ...prev,
-      [meal]: [...prev[meal], { name: "", servingSize: "1 Portion", calories: 200, protein: 8, carbs: 25, fat: 5, recipe: { ingredients: "", method: "" } }],
+      [meal]: [
+        ...prev[meal],
+        {
+          name: "",
+          servingSize: "1 Portion",
+          calories: 200,
+          protein: 8,
+          carbs: 25,
+          fat: 5,
+          recipe: { ingredients: "", method: "" },
+        },
+      ],
     }));
   };
 
@@ -499,7 +548,7 @@ function LockedMessDashboard({ messId, onSignOut }: { messId: MessId; onSignOut:
     meal: keyof AdminDayMenu,
     index: number,
     field: keyof AdminDishItem,
-    value: any
+    value: any,
   ) => {
     if (!isMenuEditingAllowed) return;
     setMenu((prev) => {
@@ -511,7 +560,9 @@ function LockedMessDashboard({ messId, onSignOut }: { messId: MessId; onSignOut:
 
   async function handleSaveChanges() {
     if (!isMenuEditingAllowed) {
-      alert("🔒 Kitchen editing is currently locked by the Super Admin. You cannot publish changes.");
+      alert(
+        "🔒 Kitchen editing is currently locked by the Super Admin. You cannot publish changes.",
+      );
       return;
     }
     if (!hasUnsavedChanges) {
@@ -538,22 +589,28 @@ function LockedMessDashboard({ messId, onSignOut }: { messId: MessId; onSignOut:
 
       // 🌟 Load Balancer Optimization: Bump version timestamp for instant student sync
       const metaRef = doc(firestoreDb, "mess_meta", messId);
-      batch.set(metaRef, {
-        version: Date.now(),
-        lastPublishedAt: serverTimestamp(),
-        updatedBy: messId
-      }, { merge: true });
+      batch.set(
+        metaRef,
+        {
+          version: Date.now(),
+          lastPublishedAt: serverTimestamp(),
+          updatedBy: messId,
+        },
+        { merge: true },
+      );
 
       await batch.commit();
 
       await logAdminActivity(
         messId,
         "Menu Published",
-        `Updated dishes for date ${selectedDate}: ${pendingSummary.map(c => `${c.meal} (${c.text})`).join("; ")}`
+        `Updated dishes for date ${selectedDate}: ${pendingSummary.map((c) => `${c.meal} (${c.text})`).join("; ")}`,
       );
 
       setInitialLoadedMenu(JSON.parse(JSON.stringify(menu)));
-      alert(`✅ Menu items and recipes for ${selectedDate} updated in Firebase and live in student apps!`);
+      alert(
+        `✅ Menu items and recipes for ${selectedDate} updated in Firebase and live in student apps!`,
+      );
     } catch (err: any) {
       console.error(err);
       alert(`An error occurred: ${err.message || "Failed to update Firestore."}`);
@@ -593,9 +650,16 @@ function LockedMessDashboard({ messId, onSignOut }: { messId: MessId; onSignOut:
           for (const k of keys) {
             if (row[k] !== undefined && row[k] !== null && row[k] !== "") return row[k];
             const foundKey = Object.keys(row).find(
-              (rk) => rk.toLowerCase().replace(/[^a-z0-9]/g, "") === k.toLowerCase().replace(/[^a-z0-9]/g, "")
+              (rk) =>
+                rk.toLowerCase().replace(/[^a-z0-9]/g, "") ===
+                k.toLowerCase().replace(/[^a-z0-9]/g, ""),
             );
-            if (foundKey && row[foundKey] !== undefined && row[foundKey] !== null && row[foundKey] !== "") {
+            if (
+              foundKey &&
+              row[foundKey] !== undefined &&
+              row[foundKey] !== null &&
+              row[foundKey] !== ""
+            ) {
               return row[foundKey];
             }
           }
@@ -614,8 +678,12 @@ function LockedMessDashboard({ messId, onSignOut }: { messId: MessId; onSignOut:
           }
         }
 
-        const meal = String(getVal("Meal", "meal") || "").trim().toLowerCase() as MealKey;
-        const dishName = String(getVal("DishName", "dishName", "Dish", "Items", "Item") || "").trim();
+        const meal = String(getVal("Meal", "meal") || "")
+          .trim()
+          .toLowerCase() as MealKey;
+        const dishName = String(
+          getVal("DishName", "dishName", "Dish", "Items", "Item") || "",
+        ).trim();
 
         if (!rawDate || !dishName || !MEAL_TYPES.includes(meal)) continue;
 
@@ -624,13 +692,16 @@ function LockedMessDashboard({ messId, onSignOut }: { messId: MessId; onSignOut:
         }
 
         const parseNum = (val: any, fallback: number): number => {
-          if (val === undefined || val === null || val === "" || isNaN(Number(val))) return fallback;
+          if (val === undefined || val === null || val === "" || isNaN(Number(val)))
+            return fallback;
           return Number(val);
         };
 
         groupedByDate[rawDate][meal].push({
           name: dishName,
-          servingSize: String(getVal("ServingSize", "servingSize", "Serving") || "1 Portion").trim(),
+          servingSize: String(
+            getVal("ServingSize", "servingSize", "Serving") || "1 Portion",
+          ).trim(),
           regionalTag: String(getVal("RegionalTag", "regionalTag", "Region") || "").trim(),
           specialTag: String(getVal("SpecialTag", "specialTag") || "").trim(),
           description: String(getVal("Description", "description") || "").trim(),
@@ -646,7 +717,9 @@ function LockedMessDashboard({ messId, onSignOut }: { messId: MessId; onSignOut:
           addedSugar: parseNum(getVal("Sugar", "addedSugar", "Sugar_g"), 0),
 
           recipe: {
-            ingredients: String(getVal("RecipeIngredients", "recipeingredients", "Ingredients") || "").trim(),
+            ingredients: String(
+              getVal("RecipeIngredients", "recipeingredients", "Ingredients") || "",
+            ).trim(),
             method: String(getVal("RecipeMethod", "recipemethod", "Method") || "").trim(),
           },
 
@@ -663,7 +736,7 @@ function LockedMessDashboard({ messId, onSignOut }: { messId: MessId; onSignOut:
             folate: parseNum(getVal("Folate", "folate_mcg"), 0),
             vitaminD: parseNum(getVal("VitD", "vitaminD", "vitd_mcg"), 0),
             vitaminB6: parseNum(getVal("VitB6", "vitaminB6", "vitb6_mg"), 0),
-          }
+          },
         });
         dishCount++;
       }
@@ -684,16 +757,26 @@ function LockedMessDashboard({ messId, onSignOut }: { messId: MessId; onSignOut:
       }
       // 🌟 Load Balancer Optimization: Bump version timestamp for bulk imports too
       const metaRef = doc(firestoreDb, "mess_meta", messId);
-      batch.set(metaRef, {
-        version: Date.now(),
-        lastPublishedAt: serverTimestamp(),
-        updatedBy: messId
-      }, { merge: true });
+      batch.set(
+        metaRef,
+        {
+          version: Date.now(),
+          lastPublishedAt: serverTimestamp(),
+          updatedBy: messId,
+        },
+        { merge: true },
+      );
 
       await batch.commit();
-      await logAdminActivity(messId, "Excel Menu Import", `Imported ${dishCount} dishes across ${dates.length} calendar days from Excel`);
+      await logAdminActivity(
+        messId,
+        "Excel Menu Import",
+        `Imported ${dishCount} dishes across ${dates.length} calendar days from Excel`,
+      );
 
-      alert(`🎉 Successfully imported ${dishCount} dishes across ${dates.length} days into Firebase!`);
+      alert(
+        `🎉 Successfully imported ${dishCount} dishes across ${dates.length} days into Firebase!`,
+      );
 
       if (groupedByDate[selectedDate]) {
         setMenu(groupedByDate[selectedDate]);
@@ -741,7 +824,12 @@ function LockedMessDashboard({ messId, onSignOut }: { messId: MessId; onSignOut:
   }, []);
 
   const navItems = [
-    { id: "menu", label: "Daily Menu Studio", icon: Utensils, badge: hasUnsavedChanges ? `${pendingSummary.length} Pending` : null },
+    {
+      id: "menu",
+      label: "Daily Menu Studio",
+      icon: Utensils,
+      badge: hasUnsavedChanges ? `${pendingSummary.length} Pending` : null,
+    },
     { id: "overrides", label: "Special Overrides", icon: Sparkles, count: overrideKeys.length },
     { id: "broadcasts", label: "Broadcast Notices", icon: Megaphone },
     { id: "feedback", label: "Student Feedback", icon: MessageSquare },
@@ -751,7 +839,6 @@ function LockedMessDashboard({ messId, onSignOut }: { messId: MessId; onSignOut:
 
   return (
     <div className="min-h-screen bg-[#E9F7F4] font-sans flex flex-col md:flex-row select-none text-[#193A40]">
-
       {/* 📱 Mobile Top Appbar */}
       <div className="md:hidden flex items-center justify-between p-4 border-b border-[#B5DED4] bg-white sticky top-0 z-40">
         <div className="flex items-center gap-2.5">
@@ -771,7 +858,10 @@ function LockedMessDashboard({ messId, onSignOut }: { messId: MessId; onSignOut:
         <div className="flex items-center gap-3">
           <ChangeOperatorPassword />
           <button
-            onClick={() => { clearAdminSession(); onSignOut(); }}
+            onClick={() => {
+              clearAdminSession();
+              onSignOut();
+            }}
             className="text-xs font-bold text-red-600 flex items-center gap-1 border border-red-200 bg-red-50 px-2.5 py-1 rounded-xl cursor-pointer"
           >
             <LogOut className="w-3.5 h-3.5" /> Exit
@@ -780,15 +870,19 @@ function LockedMessDashboard({ messId, onSignOut }: { messId: MessId; onSignOut:
       </div>
 
       {/* 🧭 Desktop & Mobile Sidebar Drawer */}
-      <aside className={`
+      <aside
+        className={`
         fixed inset-y-0 left-0 z-50 w-64 bg-white border-r border-[#B5DED4] p-5 flex flex-col justify-between transition-transform duration-200 ease-in-out
         md:translate-x-0 md:static md:w-72 shrink-0
         ${isMobileSidebarOpen ? "translate-x-0 shadow-2xl" : "-translate-x-full"}
-      `}>
+      `}
+      >
         <div className="space-y-6">
           <div className="flex items-center justify-between">
             <div>
-              <p className="text-[10px] uppercase font-bold text-[#007F86] tracking-wider">Authorized Station</p>
+              <p className="text-[10px] uppercase font-bold text-[#007F86] tracking-wider">
+                Authorized Station
+              </p>
               <h2 className="text-xl font-black text-[#193A40] tracking-tight flex items-center gap-2">
                 <span>{mess.name}</span>
                 {mess.subtitle && (
@@ -834,9 +928,11 @@ function LockedMessDashboard({ messId, onSignOut }: { messId: MessId; onSignOut:
                     </span>
                   )}
                   {typeof item.count === "number" && (
-                    <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold ${
-                      isActive ? "bg-white/20 text-white" : "bg-[#E9F7F4] text-[#193A40]"
-                    }`}>
+                    <span
+                      className={`text-[10px] px-2 py-0.5 rounded-full font-bold ${
+                        isActive ? "bg-white/20 text-white" : "bg-[#E9F7F4] text-[#193A40]"
+                      }`}
+                    >
                       {item.count}
                     </span>
                   )}
@@ -848,25 +944,33 @@ function LockedMessDashboard({ messId, onSignOut }: { messId: MessId; onSignOut:
           <div className="rounded-2xl border-2 border-[#B5DED4] bg-[#E9F7F4]/40 p-4 shadow-xs">
             <div className="flex items-center justify-between pb-2 border-b border-[#B5DED4]">
               <span className="text-[11px] font-bold uppercase tracking-wider text-[#193A40] flex items-center gap-1.5">
-                <AlertCircle className={`w-3.5 h-3.5 ${hasUnsavedChanges ? "text-amber-600" : "text-emerald-600"}`} />
+                <AlertCircle
+                  className={`w-3.5 h-3.5 ${hasUnsavedChanges ? "text-amber-600" : "text-emerald-600"}`}
+                />
                 Pending Changes
               </span>
-              <span className={`text-[10px] font-black px-2 py-0.5 rounded-full ${
-                hasUnsavedChanges ? "bg-amber-100 text-amber-800" : "bg-emerald-100 text-emerald-800"
-              }`}>
+              <span
+                className={`text-[10px] font-black px-2 py-0.5 rounded-full ${
+                  hasUnsavedChanges
+                    ? "bg-amber-100 text-amber-800"
+                    : "bg-emerald-100 text-emerald-800"
+                }`}
+              >
                 {hasUnsavedChanges ? `${pendingSummary.length} Changes` : "Synced"}
               </span>
             </div>
 
             {hasUnsavedChanges ? (
               <div className="mt-2.5 space-y-1.5">
-                <p className="text-[11px] font-bold text-[#193A40]">
-                  Date: {selectedDate}
-                </p>
+                <p className="text-[11px] font-bold text-[#193A40]">Date: {selectedDate}</p>
                 <div className="max-h-32 overflow-y-auto space-y-1 pr-1">
                   {pendingSummary.map((change, idx) => (
-                    <div key={idx} className="text-[10px] text-[#193A40]/80 bg-white p-1.5 rounded-lg border border-[#B5DED4]">
-                      <span className="font-bold uppercase text-[#007F86]">{change.meal}:</span> {change.text}
+                    <div
+                      key={idx}
+                      className="text-[10px] text-[#193A40]/80 bg-white p-1.5 rounded-lg border border-[#B5DED4]"
+                    >
+                      <span className="font-bold uppercase text-[#007F86]">{change.meal}:</span>{" "}
+                      {change.text}
                     </div>
                   ))}
                 </div>
@@ -896,7 +1000,10 @@ function LockedMessDashboard({ messId, onSignOut }: { messId: MessId; onSignOut:
           </Link>
           <ChangeOperatorPassword variant="sidebar" />
           <button
-            onClick={() => { clearAdminSession(); onSignOut(); }}
+            onClick={() => {
+              clearAdminSession();
+              onSignOut();
+            }}
             className="w-full flex items-center gap-2 text-xs font-bold text-red-600 hover:bg-red-50 px-3 py-2 rounded-xl transition cursor-pointer"
           >
             <LogOut className="w-4 h-4" />
@@ -913,7 +1020,6 @@ function LockedMessDashboard({ messId, onSignOut }: { messId: MessId; onSignOut:
       )}
 
       <main className="flex-1 p-4 md:p-8 max-w-5xl overflow-y-auto">
-
         {/* 🔒 Kitchen Lock Banner Warning if locked */}
         {!isMenuEditingAllowed && (
           <div className="mb-6 bg-amber-50 border-2 border-amber-300 rounded-3xl p-4 shadow-sm flex items-center gap-3">
@@ -921,9 +1027,12 @@ function LockedMessDashboard({ messId, onSignOut }: { messId: MessId; onSignOut:
               <Lock className="w-5 h-5" />
             </div>
             <div>
-              <h2 className="text-xs font-black uppercase tracking-wider text-amber-900">Kitchen Editing Locked by Super Admin</h2>
+              <h2 className="text-xs font-black uppercase tracking-wider text-amber-900">
+                Kitchen Editing Locked by Super Admin
+              </h2>
               <p className="text-[11px] text-amber-800 font-medium">
-                Menu modifications are currently restricted. Only Super Admin authorization allows publishing or editing daily food items.
+                Menu modifications are currently restricted. Only Super Admin authorization allows
+                publishing or editing daily food items.
               </p>
             </div>
           </div>
@@ -954,7 +1063,8 @@ function LockedMessDashboard({ messId, onSignOut }: { messId: MessId; onSignOut:
 
                 <h2 className="text-xl font-black text-[#193A40]">Menu & Kitchen Studio</h2>
                 <p className="text-xs text-[#193A40]/70 mt-0.5 font-medium">
-                  View and manage menus by exact calendar date. Changes update the live student view for that day.
+                  View and manage menus by exact calendar date. Changes update the live student view
+                  for that day.
                 </p>
               </div>
 
@@ -970,7 +1080,9 @@ function LockedMessDashboard({ messId, onSignOut }: { messId: MessId; onSignOut:
                 <label
                   htmlFor="admin-excel-import"
                   className={`px-3.5 py-2.5 rounded-2xl text-xs font-bold border border-[#B5DED4] bg-white transition flex items-center gap-1.5 shadow-xs ${
-                    isMenuEditingAllowed ? "hover:bg-[#E9F7F4] text-[#193A40] cursor-pointer active:scale-95" : "opacity-40 cursor-not-allowed bg-muted"
+                    isMenuEditingAllowed
+                      ? "hover:bg-[#E9F7F4] text-[#193A40] cursor-pointer active:scale-95"
+                      : "opacity-40 cursor-not-allowed bg-muted"
                   }`}
                 >
                   <FileSpreadsheet className="w-4 h-4 text-emerald-600" />
@@ -999,7 +1111,11 @@ function LockedMessDashboard({ messId, onSignOut }: { messId: MessId; onSignOut:
                 <button
                   key={opt.key}
                   onClick={() => {
-                    if (hasUnsavedChanges && !confirm("Switching dates will discard unsaved modifications. Continue?")) return;
+                    if (
+                      hasUnsavedChanges &&
+                      !confirm("Switching dates will discard unsaved modifications. Continue?")
+                    )
+                      return;
                     setSelectedDate(opt.key);
                   }}
                   className={`shrink-0 rounded-2xl border-2 px-4 py-2.5 text-xs font-bold transition cursor-pointer flex items-center gap-1.5 ${
@@ -1010,9 +1126,13 @@ function LockedMessDashboard({ messId, onSignOut }: { messId: MessId; onSignOut:
                 >
                   <span>{opt.label}</span>
                   {opt.isToday && (
-                    <span className={`text-[9px] px-1.5 py-0.2 rounded-full uppercase font-bold ${
-                      selectedDate === opt.key ? "bg-white/20 text-white" : "bg-emerald-100 text-emerald-800"
-                    }`}>
+                    <span
+                      className={`text-[9px] px-1.5 py-0.2 rounded-full uppercase font-bold ${
+                        selectedDate === opt.key
+                          ? "bg-white/20 text-white"
+                          : "bg-emerald-100 text-emerald-800"
+                      }`}
+                    >
                       Today
                     </span>
                   )}
@@ -1027,7 +1147,10 @@ function LockedMessDashboard({ messId, onSignOut }: { messId: MessId; onSignOut:
             ) : (
               <div className="space-y-4">
                 {MEAL_TYPES.map((mealType) => (
-                  <div key={mealType} className="rounded-3xl border-2 border-[#B5DED4] bg-white p-5 shadow-sm space-y-3">
+                  <div
+                    key={mealType}
+                    className="rounded-3xl border-2 border-[#B5DED4] bg-white p-5 shadow-sm space-y-3"
+                  >
                     <div className="flex items-center justify-between pb-3 border-b border-[#B5DED4]/60">
                       <h3 className="text-xs font-black uppercase tracking-wider text-[#193A40] flex items-center gap-2">
                         <span>🍽️</span> {mealType}
@@ -1037,7 +1160,9 @@ function LockedMessDashboard({ messId, onSignOut }: { messId: MessId; onSignOut:
                         disabled={!isMenuEditingAllowed}
                         onClick={() => handleAddItem(mealType)}
                         className={`text-[11px] font-bold px-3.5 py-1.5 rounded-xl flex items-center gap-1 transition shadow-xs ${
-                          isMenuEditingAllowed ? "text-[#007F86] bg-[#E9F7F4] border border-[#B5DED4] hover:bg-[#B5DED4]/30 cursor-pointer" : "opacity-40 bg-muted text-muted-foreground cursor-not-allowed"
+                          isMenuEditingAllowed
+                            ? "text-[#007F86] bg-[#E9F7F4] border border-[#B5DED4] hover:bg-[#B5DED4]/30 cursor-pointer"
+                            : "opacity-40 bg-muted text-muted-foreground cursor-not-allowed"
                         }`}
                       >
                         <Plus className="w-3.5 h-3.5" /> Add Dish
@@ -1045,14 +1170,18 @@ function LockedMessDashboard({ messId, onSignOut }: { messId: MessId; onSignOut:
                     </div>
 
                     {menu[mealType].length === 0 ? (
-                      <p className="text-xs italic text-[#193A40]/60 py-4 text-center font-medium">No dishes entered for {mealType} on {selectedDate}.</p>
+                      <p className="text-xs italic text-[#193A40]/60 py-4 text-center font-medium">
+                        No dishes entered for {mealType} on {selectedDate}.
+                      </p>
                     ) : (
                       <div className="space-y-2">
                         <div className="hidden sm:flex items-center justify-between px-3 text-[10px] font-bold text-[#193A40]/70 uppercase tracking-wider">
                           <span className="flex-1">Dish Name / Menu Item</span>
                           <span className="w-32 text-center">Serving Size</span>
                           <div className="flex items-center gap-2 pr-8">
-                            <span className="w-16 text-center flex items-center justify-center gap-0.5">Calories</span>
+                            <span className="w-16 text-center flex items-center justify-center gap-0.5">
+                              Calories
+                            </span>
                             <span className="w-14 text-center">Protein</span>
                             <span className="w-14 text-center">Carbs</span>
                           </div>
@@ -1063,7 +1192,10 @@ function LockedMessDashboard({ messId, onSignOut }: { messId: MessId; onSignOut:
                           const isRecipeExpanded = expandedRecipeIndex === recipeKey;
 
                           return (
-                            <div key={idx} className="bg-[#E9F7F4]/40 border-2 border-[#B5DED4] p-3 rounded-2xl flex flex-col gap-2">
+                            <div
+                              key={idx}
+                              className="bg-[#E9F7F4]/40 border-2 border-[#B5DED4] p-3 rounded-2xl flex flex-col gap-2"
+                            >
                               <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2.5">
                                 <div className="w-full sm:flex-1">
                                   <input
@@ -1071,7 +1203,9 @@ function LockedMessDashboard({ messId, onSignOut }: { messId: MessId; onSignOut:
                                     disabled={!isMenuEditingAllowed}
                                     placeholder="Enter dish name..."
                                     value={item.name}
-                                    onChange={(e) => handleItemFieldChange(mealType, idx, "name", e.target.value)}
+                                    onChange={(e) =>
+                                      handleItemFieldChange(mealType, idx, "name", e.target.value)
+                                    }
                                     className="w-full bg-white border border-[#B5DED4] px-3 py-2 rounded-xl text-xs font-bold text-[#193A40] focus:outline-none focus:border-[#007F86] shadow-xs disabled:opacity-60"
                                   />
                                 </div>
@@ -1082,17 +1216,26 @@ function LockedMessDashboard({ messId, onSignOut }: { messId: MessId; onSignOut:
                                     disabled={!isMenuEditingAllowed}
                                     placeholder="1 Bowl (150g)"
                                     value={item.servingSize || ""}
-                                    onChange={(e) => handleItemFieldChange(mealType, idx, "servingSize", e.target.value)}
+                                    onChange={(e) =>
+                                      handleItemFieldChange(
+                                        mealType,
+                                        idx,
+                                        "servingSize",
+                                        e.target.value,
+                                      )
+                                    }
                                     className="w-full bg-white border border-[#B5DED4] px-2.5 py-2 rounded-xl text-xs font-semibold text-[#193A40] focus:outline-none focus:border-[#007F86] shadow-xs disabled:opacity-60"
                                   />
                                 </div>
 
                                 <div className="flex items-center gap-1.5 text-[10px] font-semibold select-none">
                                   <span className="bg-teal-50 text-teal-900 border border-teal-200 px-2.5 py-1 rounded-lg font-bold flex items-center gap-1">
-                                    <Flame className="w-3 h-3 text-teal-600" /> {item.calories ?? 0} kcal
+                                    <Flame className="w-3 h-3 text-teal-600" /> {item.calories ?? 0}{" "}
+                                    kcal
                                   </span>
                                   <span className="bg-emerald-50 text-emerald-900 border border-emerald-200 px-2.5 py-1 rounded-lg font-bold flex items-center gap-1">
-                                    <Dumbbell className="w-3 h-3 text-emerald-600" /> {item.protein ?? 0}g
+                                    <Dumbbell className="w-3 h-3 text-emerald-600" />{" "}
+                                    {item.protein ?? 0}g
                                   </span>
                                   <span className="bg-amber-50 text-amber-900 border border-amber-200 px-2.5 py-1 rounded-lg font-bold flex items-center gap-1">
                                     <Wheat className="w-3 h-3 text-amber-600" /> {item.carbs ?? 0}g
@@ -1102,9 +1245,13 @@ function LockedMessDashboard({ messId, onSignOut }: { messId: MessId; onSignOut:
                                 <div className="flex items-center gap-1 self-end sm:self-center">
                                   <button
                                     type="button"
-                                    onClick={() => setExpandedRecipeIndex(isRecipeExpanded ? null : recipeKey)}
+                                    onClick={() =>
+                                      setExpandedRecipeIndex(isRecipeExpanded ? null : recipeKey)
+                                    }
                                     className={`p-1.5 rounded-xl border text-[10px] font-bold flex items-center gap-1 transition cursor-pointer ${
-                                      isRecipeExpanded ? "bg-[#007F86] text-white border-[#007F86]" : "bg-white text-[#193A40]/70 border-[#B5DED4] hover:bg-[#E9F7F4]"
+                                      isRecipeExpanded
+                                        ? "bg-[#007F86] text-white border-[#007F86]"
+                                        : "bg-white text-[#193A40]/70 border-[#B5DED4] hover:bg-[#E9F7F4]"
                                     }`}
                                     title="View Kitchen Recipe"
                                   >
@@ -1135,7 +1282,10 @@ function LockedMessDashboard({ messId, onSignOut }: { messId: MessId; onSignOut:
                                       disabled={!isMenuEditingAllowed}
                                       value={item.recipe?.ingredients || ""}
                                       onChange={(e) => {
-                                        const r = { ...(item.recipe || {}), ingredients: e.target.value };
+                                        const r = {
+                                          ...(item.recipe || {}),
+                                          ingredients: e.target.value,
+                                        };
                                         handleItemFieldChange(mealType, idx, "recipe", r);
                                       }}
                                       placeholder="e.g. 10kg Rice, 2kg Paneer, Spices ratio..."
@@ -1151,7 +1301,10 @@ function LockedMessDashboard({ messId, onSignOut }: { messId: MessId; onSignOut:
                                       disabled={!isMenuEditingAllowed}
                                       value={item.recipe?.method || ""}
                                       onChange={(e) => {
-                                        const r = { ...(item.recipe || {}), method: e.target.value };
+                                        const r = {
+                                          ...(item.recipe || {}),
+                                          method: e.target.value,
+                                        };
                                         handleItemFieldChange(mealType, idx, "recipe", r);
                                       }}
                                       placeholder="Step-by-step preparation method for kitchen team..."
@@ -1188,7 +1341,9 @@ function LockedMessDashboard({ messId, onSignOut }: { messId: MessId; onSignOut:
                 disabled={!isMenuEditingAllowed}
                 onClick={() => setShowOverrideEditor(selectedDate)}
                 className={`px-4 py-2.5 rounded-2xl text-xs font-bold shadow-sm transition flex items-center gap-1.5 ${
-                  isMenuEditingAllowed ? "bg-[#007F86] text-white active:scale-95 cursor-pointer hover:opacity-90" : "bg-muted text-muted-foreground opacity-40 cursor-not-allowed"
+                  isMenuEditingAllowed
+                    ? "bg-[#007F86] text-white active:scale-95 cursor-pointer hover:opacity-90"
+                    : "bg-muted text-muted-foreground opacity-40 cursor-not-allowed"
                 }`}
               >
                 <Plus className="w-4 h-4" /> Add Special Date
@@ -1205,27 +1360,40 @@ function LockedMessDashboard({ messId, onSignOut }: { messId: MessId; onSignOut:
                   const o = overrides[k];
                   const firestoreData = firestoreOverrides.find((fo) => fo.date === k);
                   const date = new Date(k + "T00:00:00");
-                  const isExpired = firestoreData?.expiresAt ? new Date(firestoreData.expiresAt) < new Date() : false;
+                  const isExpired = firestoreData?.expiresAt
+                    ? new Date(firestoreData.expiresAt) < new Date()
+                    : false;
 
                   return (
-                    <div key={k} className="rounded-3xl border-2 border-[#B5DED4] bg-white p-5 shadow-sm">
+                    <div
+                      key={k}
+                      className="rounded-3xl border-2 border-[#B5DED4] bg-white p-5 shadow-sm"
+                    >
                       <div className="flex items-start sm:items-center justify-between flex-col sm:flex-row gap-3">
                         <div>
                           <div className="font-bold text-[#193A40] flex items-center gap-2 flex-wrap">
-                            <span>{date.toLocaleDateString(undefined, { weekday: "long", month: "short", day: "numeric" })}</span>
-                            {firestoreData && (
-                              isExpired ? (
+                            <span>
+                              {date.toLocaleDateString(undefined, {
+                                weekday: "long",
+                                month: "short",
+                                day: "numeric",
+                              })}
+                            </span>
+                            {firestoreData &&
+                              (isExpired ? (
                                 <span className="text-[9px] bg-red-100 text-red-700 font-bold px-2.5 py-0.5 rounded-full">
                                   Expired
                                 </span>
                               ) : (
                                 <span className="text-[9px] bg-emerald-100 text-emerald-800 font-bold px-2.5 py-0.5 rounded-full flex items-center gap-1">
-                                  <Clock className="w-3 h-3 text-emerald-600" /> Active: {firestoreData.startTime} - {firestoreData.endTime}
+                                  <Clock className="w-3 h-3 text-emerald-600" /> Active:{" "}
+                                  {firestoreData.startTime} - {firestoreData.endTime}
                                 </span>
-                              )
-                            )}
+                              ))}
                           </div>
-                          <div className="text-xs text-[#007F86] font-bold mt-1">Special: {o.label}</div>
+                          <div className="text-xs text-[#007F86] font-bold mt-1">
+                            Special: {o.label}
+                          </div>
                         </div>
 
                         <div className="flex gap-2 self-end sm:self-center">
@@ -1233,7 +1401,9 @@ function LockedMessDashboard({ messId, onSignOut }: { messId: MessId; onSignOut:
                             disabled={!isMenuEditingAllowed}
                             onClick={() => setShowOverrideEditor(k)}
                             className={`rounded-xl border border-[#B5DED4] px-3 py-1.5 text-xs font-bold transition flex items-center gap-1 ${
-                              isMenuEditingAllowed ? "bg-white hover:bg-[#E9F7F4] text-[#193A40] cursor-pointer" : "bg-muted opacity-40 cursor-not-allowed"
+                              isMenuEditingAllowed
+                                ? "bg-white hover:bg-[#E9F7F4] text-[#193A40] cursor-pointer"
+                                : "bg-muted opacity-40 cursor-not-allowed"
                             }`}
                           >
                             <Edit3 className="w-3 h-3" /> Edit
@@ -1243,14 +1413,20 @@ function LockedMessDashboard({ messId, onSignOut }: { messId: MessId; onSignOut:
                             onClick={async () => {
                               if (!confirm(`Delete special override for ${k}?`)) return;
                               await deleteFirestoreOverride(messId, k);
-                              await logAdminActivity(messId, "Override Removed", `Deleted special override for date: ${k}`);
+                              await logAdminActivity(
+                                messId,
+                                "Override Removed",
+                                `Deleted special override for date: ${k}`,
+                              );
                               const next = { ...overrides };
                               delete next[k];
                               setOverrides(next);
                               saveOverrides(messId, next);
                             }}
                             className={`rounded-xl border px-3 py-1.5 text-xs font-bold transition flex items-center gap-1 ${
-                              isMenuEditingAllowed ? "border-red-300 bg-white text-red-600 hover:bg-red-50 cursor-pointer" : "border-[#B5DED4] bg-muted text-muted-foreground opacity-40 cursor-not-allowed"
+                              isMenuEditingAllowed
+                                ? "border-red-300 bg-white text-red-600 hover:bg-red-50 cursor-pointer"
+                                : "border-[#B5DED4] bg-muted text-muted-foreground opacity-40 cursor-not-allowed"
                             }`}
                           >
                             <Trash2 className="w-3 h-3" /> Delete
@@ -1348,10 +1524,15 @@ function LockedMessDashboard({ messId, onSignOut }: { messId: MessId; onSignOut:
 
               <div className="mt-4 space-y-2 max-h-[500px] overflow-y-auto pr-1">
                 {auditLogs.length === 0 ? (
-                  <p className="text-xs italic text-[#193A40]/60 py-8 text-center font-medium">No recent operator logs recorded.</p>
+                  <p className="text-xs italic text-[#193A40]/60 py-8 text-center font-medium">
+                    No recent operator logs recorded.
+                  </p>
                 ) : (
                   auditLogs.map((log) => (
-                    <div key={log.id} className="p-3 bg-[#E9F7F4]/40 border border-[#B5DED4] rounded-2xl flex items-start justify-between gap-3 text-xs">
+                    <div
+                      key={log.id}
+                      className="p-3 bg-[#E9F7F4]/40 border border-[#B5DED4] rounded-2xl flex items-start justify-between gap-3 text-xs"
+                    >
                       <div className="space-y-0.5">
                         <div className="flex items-center gap-2">
                           <span className="font-bold text-[#193A40]">{log.action}</span>
@@ -1362,7 +1543,11 @@ function LockedMessDashboard({ messId, onSignOut }: { messId: MessId; onSignOut:
                         <p className="text-[#193A40]/75 text-[11px] font-medium">{log.details}</p>
                       </div>
                       <span className="text-[10px] text-[#193A40]/60 font-semibold shrink-0">
-                        {log.timestamp?.toDate ? log.timestamp.toDate().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "Recent"}
+                        {log.timestamp?.toDate
+                          ? log.timestamp
+                              .toDate()
+                              .toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+                          : "Recent"}
                       </span>
                     </div>
                   ))
@@ -1371,14 +1556,13 @@ function LockedMessDashboard({ messId, onSignOut }: { messId: MessId; onSignOut:
             </div>
           </div>
         )}
-
       </main>
 
       {showOverrideEditor && (
         <OverrideEditor
           initialKey={showOverrideEditor}
           existing={overrides[showOverrideEditor]}
-          existingOverrideData={firestoreOverrides.find(fo => fo.date === showOverrideEditor)}
+          existingOverrideData={firestoreOverrides.find((fo) => fo.date === showOverrideEditor)}
           weeklyFallback={{}}
           onCancel={() => setShowOverrideEditor(null)}
           onSave={async (k, val) => {
@@ -1399,7 +1583,7 @@ function LockedMessDashboard({ messId, onSignOut }: { messId: MessId; onSignOut:
             await logAdminActivity(
               messId,
               "Override Published",
-              `Set "${val.label}" on ${k} (${val.startTime} - ${val.endTime})`
+              `Set "${val.label}" on ${k} (${val.startTime} - ${val.endTime})`,
             );
 
             setShowOverrideEditor(null);
@@ -1415,6 +1599,7 @@ function AdminComplaintsViewer({ messId }: { messId: MessId }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState<"all" | "unsolved" | "solved">("all");
+  const [isSyncingSheet, setIsSyncingSheet] = useState(false);
 
   useEffect(() => {
     if (!db) return;
@@ -1425,16 +1610,25 @@ function AdminComplaintsViewer({ messId }: { messId: MessId }) {
     getDocs(query(collection(db, "complaints"), where("messId", "==", messId), limit(200)))
       .then((snap) => {
         if (cancelled) return;
-        const list = snap.docs.map((d) => ({ id: d.id, ...d.data() } as any));
+        const list = snap.docs.map((d) => ({ id: d.id, ...d.data() }) as any);
         list.sort((a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0));
         setItems(list);
       })
       .catch((err) => {
         console.error("[Firestore] Could not load complaints:", err);
-        if (!cancelled) setError(err?.code === "permission-denied" ? "Permission denied by Firestore rules." : "Could not load complaints.");
+        if (!cancelled)
+          setError(
+            err?.code === "permission-denied"
+              ? "Permission denied by Firestore rules."
+              : "Could not load complaints.",
+          );
       })
-      .finally(() => { if (!cancelled) setLoading(false); });
-    return () => { cancelled = true; };
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [messId]);
 
   const filteredItems = items.filter((c) => {
@@ -1443,16 +1637,48 @@ function AdminComplaintsViewer({ messId }: { messId: MessId }) {
     return true;
   });
 
+  async function handleSyncAllToSheet() {
+    if (!auth?.currentUser || isSyncingSheet) return;
+    setIsSyncingSheet(true);
+    try {
+      const idToken = await auth.currentUser.getIdToken();
+      const res = await backfillComplaintsToSheet({
+        data: { idToken, messId },
+      });
+      await logAdminActivity(
+        messId,
+        "Complaints Sheet Sync",
+        `Synced ${res.synced}/${res.total} complaints to Google Sheet (${res.failed} failed)`,
+      );
+      alert(
+        `✅ Sheet Sync Complete!\n\nSynced: ${res.synced} of ${res.total} complaints${res.failed > 0 ? `\nFailed: ${res.failed}` : ""}`,
+      );
+    } catch (err: any) {
+      console.error("[complaint-admin] Backfill failed:", err);
+      alert(err?.message || "Failed to sync complaints to Google Sheet.");
+    } finally {
+      setIsSyncingSheet(false);
+    }
+  }
+
   async function handleToggleStatus(c: any) {
     if (!c.id || !auth?.currentUser) return;
     const newStatus = c.status === "solved" ? "unsolved" : "solved";
-    setItems((prev) => prev.map((item) => (item.id === c.id ? { ...item, status: newStatus } : item)));
+    setItems((prev) =>
+      prev.map((item) => (item.id === c.id ? { ...item, status: newStatus } : item)),
+    );
     try {
       const idToken = await auth.currentUser.getIdToken();
       await setComplaintStatus({ data: { idToken, complaintId: c.id, status: newStatus } });
-      await logAdminActivity(messId, "Complaint Status", `Marked complaint (${c.category}) as ${newStatus}`);
+      await logAdminActivity(
+        messId,
+        "Complaint Status",
+        `Marked complaint (${c.category}) as ${newStatus}`,
+      );
     } catch (err: any) {
-      setItems((prev) => prev.map((item) => (item.id === c.id ? { ...item, status: c.status } : item)));
+      setItems((prev) =>
+        prev.map((item) => (item.id === c.id ? { ...item, status: c.status } : item)),
+      );
       alert(err?.message || "Failed to update complaint status.");
     }
   }
@@ -1461,30 +1687,52 @@ function AdminComplaintsViewer({ messId }: { messId: MessId }) {
     <div className="rounded-3xl border-2 border-[#B5DED4] bg-white p-5 sm:p-6 shadow-sm space-y-4 text-[#193A40]">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-[#B5DED4]/60">
         <div>
-          <h3 className="text-base font-black text-[#193A40]">Student Complaints &amp; Reports ({items.length})</h3>
-          <p className="text-xs text-[#193A40]/70 mt-0.5 font-medium">Respond directly to student issues and track resolution.</p>
+          <h3 className="text-base font-black text-[#193A40]">
+            Student Complaints &amp; Reports ({items.length})
+          </h3>
+          <p className="text-xs text-[#193A40]/70 mt-0.5 font-medium">
+            Respond directly to student issues and track resolution.
+          </p>
         </div>
 
-        <div className="flex items-center gap-1 bg-[#E9F7F4] p-1 rounded-xl border border-[#B5DED4] w-fit">
-          {(["all", "unsolved", "solved"] as const).map((type) => (
-            <button
-              key={type}
-              type="button"
-              onClick={() => setFilter(type)}
-              className={`px-3 py-1 text-[10px] font-bold rounded-lg capitalize transition cursor-pointer ${
-                filter === type ? "bg-white text-[#193A40] shadow-xs" : "text-[#193A40]/70 hover:text-[#193A40]"
-              }`}
-            >
-              {type}
-            </button>
-          ))}
+        <div className="flex items-center gap-2 flex-wrap">
+          <button
+            type="button"
+            onClick={handleSyncAllToSheet}
+            disabled={isSyncingSheet || loading}
+            className="text-xs font-bold text-[#193A40] bg-[#E9F7F4] hover:bg-[#B5DED4]/30 border border-[#B5DED4] px-3 py-1.5 rounded-xl flex items-center gap-1.5 transition cursor-pointer shadow-2xs disabled:opacity-50"
+          >
+            <RefreshCw
+              className={`w-3.5 h-3.5 text-[#007F86] ${isSyncingSheet ? "animate-spin" : ""}`}
+            />
+            <span>{isSyncingSheet ? "Syncing Sheet..." : "Sync All to Sheet"}</span>
+          </button>
+
+          <div className="flex items-center gap-1 bg-[#E9F7F4] p-1 rounded-xl border border-[#B5DED4] w-fit">
+            {(["all", "unsolved", "solved"] as const).map((type) => (
+              <button
+                key={type}
+                type="button"
+                onClick={() => setFilter(type)}
+                className={`px-3 py-1 text-[10px] font-bold rounded-lg capitalize transition cursor-pointer ${
+                  filter === type
+                    ? "bg-white text-[#193A40] shadow-xs"
+                    : "text-[#193A40]/70 hover:text-[#193A40]"
+                }`}
+              >
+                {type}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 
       {loading && <p className="text-xs text-[#193A40]/60 py-6 text-center">Loading complaints…</p>}
       {error && <p className="text-xs font-semibold text-red-600">{error}</p>}
       {!loading && !error && filteredItems.length === 0 && (
-        <p className="py-8 text-center text-xs italic text-[#193A40]/60">No {filter !== "all" ? filter : ""} complaints for this mess yet.</p>
+        <p className="py-8 text-center text-xs italic text-[#193A40]/60">
+          No {filter !== "all" ? filter : ""} complaints for this mess yet.
+        </p>
       )}
 
       <div className="space-y-3 max-h-[550px] overflow-y-auto pr-1">
@@ -1496,7 +1744,9 @@ function AdminComplaintsViewer({ messId }: { messId: MessId }) {
             <div
               key={c.id}
               className={`rounded-2xl border-2 p-3.5 transition flex items-start gap-3 ${
-                isSolved ? "bg-[#E9F7F4]/30 border-[#B5DED4] opacity-75" : "bg-white border-[#B5DED4] shadow-xs"
+                isSolved
+                  ? "bg-[#E9F7F4]/30 border-[#B5DED4] opacity-75"
+                  : "bg-white border-[#B5DED4] shadow-xs"
               }`}
             >
               <button
@@ -1514,11 +1764,17 @@ function AdminComplaintsViewer({ messId }: { messId: MessId }) {
 
               <div className="flex-1 min-w-0 space-y-1.5 text-xs">
                 <div className="flex justify-between items-center gap-2">
-                  <span className={`font-black ${isSolved ? "line-through text-[#193A40]/60" : "text-[#193A40]"}`}>
+                  <span
+                    className={`font-black ${isSolved ? "line-through text-[#193A40]/60" : "text-[#193A40]"}`}
+                  >
                     {c.category || "Report / Issue"}
                   </span>
                   <span className="text-[10px] text-[#193A40]/60 font-medium shrink-0">
-                    {c.createdAt?.toDate ? c.createdAt.toDate().toLocaleString([], { dateStyle: "short", timeStyle: "short" }) : "Recent"}
+                    {c.createdAt?.toDate
+                      ? c.createdAt
+                          .toDate()
+                          .toLocaleString([], { dateStyle: "short", timeStyle: "short" })
+                      : "Recent"}
                   </span>
                 </div>
 
@@ -1546,8 +1802,8 @@ function AdminComplaintsViewer({ messId }: { messId: MessId }) {
                               repliedAt: { toDate: () => new Date() },
                               ...(markedSolved ? { status: "solved" } : {}),
                             }
-                          : item
-                      )
+                          : item,
+                      ),
                     );
                   }}
                 />
@@ -1611,7 +1867,7 @@ function ReplyComplaintBox({
       await logAdminActivity(
         messId,
         "Complaint Replied",
-        `Replied to complaint (${complaintId}): "${trimmed.slice(0, 80)}"`
+        `Replied to complaint (${complaintId}): "${trimmed.slice(0, 80)}"`,
       );
       onReplied(trimmed, markSolved);
       setIsOpen(false);
@@ -1628,9 +1884,13 @@ function ReplyComplaintBox({
       {existingReply && !isOpen && (
         <div className="rounded-xl border border-[#007F86]/30 bg-[#007F86]/10 p-2.5 text-xs space-y-1">
           <div className="flex items-center justify-between">
-            <span className="text-[10px] font-black uppercase text-[#007F86]">Mess Admin Response</span>
+            <span className="text-[10px] font-black uppercase text-[#007F86]">
+              Mess Admin Response
+            </span>
             <span className="text-[9px] text-[#193A40]/60">
-              {repliedAt?.toDate ? repliedAt.toDate().toLocaleString([], { dateStyle: "short", timeStyle: "short" }) : "Sent"}
+              {repliedAt?.toDate
+                ? repliedAt.toDate().toLocaleString([], { dateStyle: "short", timeStyle: "short" })
+                : "Sent"}
             </span>
           </div>
           <p className="text-[#193A40] font-medium">{existingReply}</p>
@@ -1647,7 +1907,10 @@ function ReplyComplaintBox({
           <span>{existingReply ? "Edit Reply" : "Reply to Student"}</span>
         </button>
       ) : (
-        <form onSubmit={handleSendReply} className="rounded-xl border border-[#B5DED4] bg-[#E9F7F4]/50 p-2.5 space-y-2">
+        <form
+          onSubmit={handleSendReply}
+          className="rounded-xl border border-[#B5DED4] bg-[#E9F7F4]/50 p-2.5 space-y-2"
+        >
           <textarea
             rows={2}
             maxLength={2000}
@@ -1709,14 +1972,11 @@ function AdminDishFeedbackViewer({ messId }: { messId: MessId }) {
         limit(pageSize + 1),
       ];
       if (nextPage && lastFeedbackDoc) constraints.splice(2, 0, startAfter(lastFeedbackDoc));
-      const feedbackQuery = query(
-        collection(firestoreDb, "item_feedback"),
-        ...constraints,
-      );
+      const feedbackQuery = query(collection(firestoreDb, "item_feedback"), ...constraints);
       const snap = await getDocs(feedbackQuery);
       const docs = snap.docs.slice(0, pageSize);
-      const list = docs.map((d) => ({ id: d.id, ...d.data() } as ItemFeedback));
-      setFeedbacks((current) => nextPage ? [...current, ...list] : list);
+      const list = docs.map((d) => ({ id: d.id, ...d.data() }) as ItemFeedback);
+      setFeedbacks((current) => (nextPage ? [...current, ...list] : list));
       setLastFeedbackDoc(docs.at(-1) ?? null);
       setHasMoreFeedback(snap.docs.length > pageSize);
     } catch (err) {
@@ -1749,11 +2009,11 @@ function AdminDishFeedbackViewer({ messId }: { messId: MessId }) {
       "Date / Time": f.createdAt?.toDate ? f.createdAt.toDate().toLocaleString("en-IN") : "Recent",
       "Student Name": f.studentName,
       "Student Email": f.studentEmail || "",
-      "Meal": f.mealKey,
+      Meal: f.mealKey,
       "Dish Name": f.itemName,
       "Rating (Out of 5)": f.rating,
       "Feedback Comment": f.comment || "",
-      "Resolution Status": f.status === "solved" ? "Resolved" : "Pending"
+      "Resolution Status": f.status === "solved" ? "Resolved" : "Pending",
     }));
 
     const ws = XLSX.utils.json_to_sheet(exportRows);
@@ -1827,7 +2087,7 @@ function AdminDishFeedbackViewer({ messId }: { messId: MessId }) {
                     await logAdminActivity(
                       messId,
                       "Feedback Toggle",
-                      `Toggled feedback for '${item.itemName}' to ${isSolved ? 'Unsolved' : 'Solved'}`
+                      `Toggled feedback for '${item.itemName}' to ${isSolved ? "Unsolved" : "Solved"}`,
                     );
                   }}
                   className="mt-0.5 text-[#007F86] hover:scale-110 transition cursor-pointer shrink-0"
@@ -1842,7 +2102,9 @@ function AdminDishFeedbackViewer({ messId }: { messId: MessId }) {
 
                 <div className="flex-1 min-w-0 space-y-1">
                   <div className="flex items-center justify-between gap-2">
-                    <span className={`font-bold text-xs truncate ${isSolved ? "line-through text-[#193A40]/60" : "text-[#193A40]"}`}>
+                    <span
+                      className={`font-bold text-xs truncate ${isSolved ? "line-through text-[#193A40]/60" : "text-[#193A40]"}`}
+                    >
                       {item.itemName}{" "}
                       <span className="uppercase text-[9px] text-[#007F86] font-bold no-underline inline-block">
                         ({item.mealKey})
@@ -1855,7 +2117,9 @@ function AdminDishFeedbackViewer({ messId }: { messId: MessId }) {
                           key={star}
                           className={`w-3.5 h-3.5 ${
                             star <= item.rating
-                              ? isSolved ? "fill-gray-400 text-gray-400" : "fill-amber-500 text-amber-500"
+                              ? isSolved
+                                ? "fill-gray-400 text-gray-400"
+                                : "fill-amber-500 text-amber-500"
                               : "text-gray-300"
                           }`}
                         />
@@ -1868,12 +2132,20 @@ function AdminDishFeedbackViewer({ messId }: { messId: MessId }) {
                   </div>
 
                   {item.comment && (
-                    <p className={`text-xs italic p-2 rounded-xl border mt-1 ${isSolved ? "line-through text-[#193A40]/60 bg-[#E9F7F4]/50 border-[#B5DED4]" : "text-[#193A40] bg-[#E9F7F4]/30 border-[#B5DED4]"}`}>
+                    <p
+                      className={`text-xs italic p-2 rounded-xl border mt-1 ${isSolved ? "line-through text-[#193A40]/60 bg-[#E9F7F4]/50 border-[#B5DED4]" : "text-[#193A40] bg-[#E9F7F4]/30 border-[#B5DED4]"}`}
+                    >
                       "{item.comment}"
                     </p>
                   )}
 
-                  {item.id && <ReplyFeedbackBox feedbackId={item.id} replyText={(item as any).replyText} repliedAt={(item as any).repliedAt} />}
+                  {item.id && (
+                    <ReplyFeedbackBox
+                      feedbackId={item.id}
+                      replyText={(item as any).replyText}
+                      repliedAt={(item as any).repliedAt}
+                    />
+                  )}
 
                   <div className="pt-1 flex items-center justify-end">
                     {isSolved ? (
@@ -1912,33 +2184,62 @@ function OverrideEditor({
   existing,
   existingOverrideData,
   onCancel,
-  onSave
+  onSave,
 }: {
   initialKey: string;
   existing?: { label: string; menu: DayMenu };
   existingOverrideData?: SpecialOverride;
   weeklyFallback: any;
   onCancel: () => void;
-  onSave: (k: string, v: { label: string; menu: DayMenu; startTime: string; endTime: string }) => void;
+  onSave: (
+    k: string,
+    v: { label: string; menu: DayMenu; startTime: string; endTime: string },
+  ) => void;
 }) {
   const [dateStr, setDateStr] = useState(initialKey);
   const [label, setLabel] = useState(existing?.label ?? "Special menu");
   const [startTime, setStartTime] = useState(existingOverrideData?.startTime || "07:30");
   const [endTime, setEndTime] = useState(existingOverrideData?.endTime || "22:00");
-  const initialMenu: DayMenu = existing?.menu ?? { breakfast: [], lunch: [], snacks: [], dinner: [] };
+  const initialMenu: DayMenu = existing?.menu ?? {
+    breakfast: [],
+    lunch: [],
+    snacks: [],
+    dinner: [],
+  };
   const [menu, setMenu] = useState<DayMenu>(initialMenu);
 
   function setItems(meal: MealKey, text: string) {
-    setMenu({ ...menu, [meal]: text.split("\n").map((s) => s.trim()).filter(Boolean) });
+    setMenu({
+      ...menu,
+      [meal]: text
+        .split("\n")
+        .map((s) => s.trim())
+        .filter(Boolean),
+    });
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center sm:items-center font-sans text-[#193A40]" role="dialog" aria-modal="true">
-      <button aria-label="Close" onClick={onCancel} className="absolute inset-0 bg-black/40 backdrop-blur-xs cursor-pointer" />
+    <div
+      className="fixed inset-0 z-50 flex items-end justify-center sm:items-center font-sans text-[#193A40]"
+      role="dialog"
+      aria-modal="true"
+    >
+      <button
+        aria-label="Close"
+        onClick={onCancel}
+        className="absolute inset-0 bg-black/40 backdrop-blur-xs cursor-pointer"
+      />
       <div className="relative w-full max-w-2xl overflow-y-auto rounded-t-3xl bg-white p-6 shadow-2xl sm:max-h-[85vh] sm:rounded-3xl border-2 border-[#B5DED4]">
         <div className="flex items-center justify-between">
-          <h3 className="text-lg font-black text-[#193A40]">{existing ? "Edit override" : "Add special date"}</h3>
-          <button onClick={onCancel} className="grid h-9 w-9 place-items-center rounded-full border-2 border-[#B5DED4] bg-[#E9F7F4] text-lg font-bold cursor-pointer text-[#193A40]">×</button>
+          <h3 className="text-lg font-black text-[#193A40]">
+            {existing ? "Edit override" : "Add special date"}
+          </h3>
+          <button
+            onClick={onCancel}
+            className="grid h-9 w-9 place-items-center rounded-full border-2 border-[#B5DED4] bg-[#E9F7F4] text-lg font-bold cursor-pointer text-[#193A40]"
+          >
+            ×
+          </button>
         </div>
 
         <div className="mt-4 grid gap-3 sm:grid-cols-2">
@@ -1952,7 +2253,9 @@ function OverrideEditor({
             />
           </label>
           <label className="block">
-            <span className="mb-1.5 block text-xs font-bold uppercase text-[#193A40]">Label (e.g. Festival Name)</span>
+            <span className="mb-1.5 block text-xs font-bold uppercase text-[#193A40]">
+              Label (e.g. Festival Name)
+            </span>
             <input
               value={label}
               onChange={(e) => setLabel(e.target.value.slice(0, 60))}
@@ -1963,7 +2266,9 @@ function OverrideEditor({
 
         <div className="mt-3 grid gap-3 sm:grid-cols-2 bg-[#E9F7F4] p-3 rounded-2xl border-2 border-[#B5DED4]">
           <label className="block">
-            <span className="mb-1 block text-[10px] font-bold uppercase text-[#007F86] tracking-wider">Start Time</span>
+            <span className="mb-1 block text-[10px] font-bold uppercase text-[#007F86] tracking-wider">
+              Start Time
+            </span>
             <input
               type="time"
               value={startTime}
@@ -1972,7 +2277,9 @@ function OverrideEditor({
             />
           </label>
           <label className="block">
-            <span className="mb-1 block text-[10px] font-bold uppercase text-[#007F86] tracking-wider">End Time (Reverts automatically)</span>
+            <span className="mb-1 block text-[10px] font-bold uppercase text-[#007F86] tracking-wider">
+              End Time (Reverts automatically)
+            </span>
             <input
               type="time"
               value={endTime}
@@ -2001,7 +2308,10 @@ function OverrideEditor({
         </div>
 
         <div className="mt-5 flex justify-end gap-2">
-          <button onClick={onCancel} className="rounded-xl border border-[#B5DED4] bg-white px-4 py-2 text-xs font-bold text-[#193A40]/70 cursor-pointer hover:bg-[#E9F7F4]">
+          <button
+            onClick={onCancel}
+            className="rounded-xl border border-[#B5DED4] bg-white px-4 py-2 text-xs font-bold text-[#193A40]/70 cursor-pointer hover:bg-[#E9F7F4]"
+          >
             Cancel
           </button>
           <button
